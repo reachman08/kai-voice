@@ -219,3 +219,18 @@ plainly what is unverified — do not send silently.
       only, unchanged behaviour.
 - [ ] Diagnostic log records provider order and switching
       (`화면 판단 제공자 순서`, `화면 판단 전환`).
+
+## 8.7 additions (speed + near-teleport cursor, approved 2026-12-22)
+- [ ] Cursor move duration is 80~180ms (distance-proportional),
+      down from 260~700ms; click pulse still visible; cursor lands
+      exactly on target before click.
+- [ ] Speech-end silence before transcription: normal 800ms
+      (was 1200), confirmation 650ms (was 900); commands are not
+      cut off mid-sentence in normal speech.
+- [ ] Re-listen delays after commands and relisten retry interval
+      (500ms, was 1500ms) are shorter; listening still always
+      resumes and never revives when user halted it.
+- [ ] Scroll gesture 350ms (was 600), between-count interval
+      250ms (was 700); scroll distance and exact count unchanged
+      ("아래로 두번 내려" = exactly two).
+- [ ] API call counts unchanged (user instruction).

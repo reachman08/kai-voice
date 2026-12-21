@@ -153,7 +153,7 @@ public class PilotAccessibilityService extends AccessibilityService {
 
     private void scheduleCursorHide() {
         mainHandler.removeCallbacks(hideCursorRunnable);
-        mainHandler.postDelayed(hideCursorRunnable, 1400);
+        mainHandler.postDelayed(hideCursorRunnable, 900);
     }
 
     /**
@@ -224,7 +224,7 @@ public class PilotAccessibilityService extends AccessibilityService {
             if (!ensureCursor()) return;
             android.animation.ValueAnimator pulse =
                     android.animation.ValueAnimator.ofFloat(0f, 1f);
-            pulse.setDuration(320);
+            pulse.setDuration(220);
             pulse.addUpdateListener(anim -> {
                 if (cursorView != null) {
                     cursorView.setPulse((Float) anim.getAnimatedValue());
@@ -400,7 +400,7 @@ public class PilotAccessibilityService extends AccessibilityService {
      * 한 번만 스크롤 (6.1): 화면 높이의 약 45%만 천천히 끌어
      * 다음 영상/내용이 화면 중앙쯤 오게 한다. ACTION_SCROLL_FORWARD는
      * 이동량이 앱마다 달라 한 번에 너무 많이 내려가므로 쓰지 않는다.
-     * 느린 드래그(600ms)라 관성으로 더 미끄러지지 않는다.
+     * 8.7: 빠른 드래그(350ms). 거리(45%)는 그대로라 횟수 정확성 유지.
      */
     public boolean scrollOnce(boolean forward) {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -411,7 +411,7 @@ public class PilotAccessibilityService extends AccessibilityService {
         int y2 = forward ? cy - dist / 2 : cy + dist / 2;
         DiagLog.log("scroll", "scrollOnce forward=" + forward + " dist=" + dist
                 + " (" + y1 + "->" + y2 + ")");
-        return swipeCoords(cx, y1, cx, y2, 600);
+        return swipeCoords(cx, y1, cx, y2, 350);
     }
 
     /** 특정 요소(스크롤 영역) 안에서 한 번만 스크롤 (6.1) */
@@ -430,7 +430,7 @@ public class PilotAccessibilityService extends AccessibilityService {
         y2 = Math.max(b.top + 10, Math.min(b.bottom - 10, y2));
         DiagLog.log("scroll", "scrollIndex idx=" + idx + " forward=" + forward
                 + " dist=" + dist + " (" + y1 + "->" + y2 + ")");
-        return swipeCoords(b.centerX(), y1, b.centerX(), y2, 600);
+        return swipeCoords(b.centerX(), y1, b.centerX(), y2, 350);
     }
 
     /** 7.8: 커서가 목표까지 움직인 뒤 클릭하고 파동을 보여준다. */
@@ -446,7 +446,7 @@ public class PilotAccessibilityService extends AccessibilityService {
         }
         pulseCursor();
         boolean ok = gesture(x, y, x, y, 80);
-        sleepQuiet(170);   // 클릭 파동이 보이게 잠깐 유지
+        sleepQuiet(60);   // 8.7: 파동은 보이되 대기는 최소로
         return ok;
     }
 

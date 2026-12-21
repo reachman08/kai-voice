@@ -8,12 +8,12 @@ package com.kaivoice.app;
 final class CursorMath {
     private CursorMath() { }
 
-    /** 거리에 비례한 이동 시간(ms). 너무 빠르면 안 보이고, 느리면 답답하다. */
+    /** 8.7: 순간이동하듯 빠르게. 거리에 살짝 비례하되 80~180ms. */
     static long durationMs(double distancePx, float density) {
         double dp = density > 0 ? distancePx / density : distancePx;
-        long ms = Math.round(240 + dp * 0.9);
-        if (ms < 260) ms = 260;
-        if (ms > 700) ms = 700;
+        long ms = Math.round(70 + dp * 0.18);
+        if (ms < 80) ms = 80;
+        if (ms > 180) ms = 180;
         return ms;
     }
 

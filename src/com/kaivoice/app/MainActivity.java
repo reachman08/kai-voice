@@ -883,7 +883,7 @@ public class MainActivity extends Activity {
                             && !listeningHalted() && !transcribing.get()) {
                         stopListeningOnly();
                         finishListenMedia("settingsRestart");
-                        restartListening(300);
+                        restartListening(120);
                     }
                 });
         addGuardSwitch(guardCard, "guard_media", "guard_media_desc", "guard_media", true, null);
@@ -996,7 +996,7 @@ public class MainActivity extends Activity {
         mediaSwitch.setPadding(0, dp(16), 0, 0);
         mediaSwitch.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean("media_listen", checked).apply();
-            if (checked && mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
+            if (checked && mediaPaused.get()) { mediaPaused.set(false); restartListening(120); }
         });
         v4Card.addView(mediaSwitch);
         TextView mediaDesc = label("유튜브 PiP(작은 화면)나 음악이 재생 중일 때 "
@@ -1095,7 +1095,7 @@ public class MainActivity extends Activity {
                     stopListeningOnly();
                     finishListenMedia("settingsRestart");
                     if (voiceMode.get() && !running.get() && !listeningHalted()) {
-                        restartListening(400);
+                        restartListening(150);
                     }
                 });
         addGuardSwitch(v48Card, "asr_lang_detect", "asr_lang_detect_desc", "asr_lang_detect", true,
@@ -1106,7 +1106,7 @@ public class MainActivity extends Activity {
                     if (voiceMode.get() && !running.get()) {
                         stopListeningOnly();
                         finishListenMedia("settingsRestart");
-                        restartListening(400);
+                        restartListening(150);
                     }
                 });
         if (Build.VERSION.SDK_INT < 34) {
@@ -1340,7 +1340,7 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean(prefKey, checked).apply();
             if ("guard_media".equals(prefKey) && !checked && mediaPaused.get()) {
                 mediaPaused.set(false);
-                restartListening(300);
+                restartListening(120);
             }
             if (onChange != null) onChange.run();
         });
@@ -1912,7 +1912,7 @@ public class MainActivity extends Activity {
             // 듣던 세션을 끊어야 새 언어가 바로 적용된다 (5.3)
             stopListeningOnly();
             finishListenMedia("settingsRestart");
-            restartListening(400);
+            restartListening(150);
         }
     }
 
@@ -2582,7 +2582,7 @@ public class MainActivity extends Activity {
         if (voiceMode.get()) {
             // 이미 켜져 있으면 상태/백오프를 초기화하지 않고, 듣고 있지 않을 때만 재개 (5.4)
             if (!listening.get() && !running.get() && confirmLatch == null) {
-                restartListening(300);
+                restartListening(120);
             }
             return;
         }
@@ -2602,7 +2602,7 @@ public class MainActivity extends Activity {
         setStatus(t("popup_on"));
         if (GeminiClient.cooldownActive()) showQuotaBubble(false);
         startKeepAliveSafely();   // 다른 앱으로 나가도 듣기 유지 (5.3)
-        restartListening(300);
+        restartListening(120);
     }
 
     private void stopVoiceMode() {
@@ -2683,12 +2683,12 @@ public class MainActivity extends Activity {
             // 듣기를 멈추지 않는다. 다른 소리는 VAD 기준선/등록 음높이/
             // 전사 프롬프트로 무시하고, 근접 음성이 잡히면 덕킹한다.
             // 직접 녹음+Gemini 전사 경로도 같은 원칙이다 (6.2).
-            if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
+            if (mediaPaused.get()) { mediaPaused.set(false); restartListening(120); }
             return;
         }
         if (!guardMedia() || mediaListen()) {
             // 미디어 명령 듣기가 켜져 있으면 재생 중에도 듣되, 미디어 명령만 실행한다
-            if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
+            if (mediaPaused.get()) { mediaPaused.set(false); restartListening(120); }
             return;
         }
         boolean playing = otherMediaPlaying();
@@ -2704,7 +2704,7 @@ public class MainActivity extends Activity {
         } else if (!playing && mediaPaused.get()) {
             mediaPaused.set(false);
             setStatus(t("media_resumed"));
-            restartListening(300);
+            restartListening(120);
         }
     }
 
@@ -2749,7 +2749,7 @@ public class MainActivity extends Activity {
                 setEq(EqualizerView.WARN);
                 setStatus(t("relisten_blocked_bg"));
                 addBubble(t("relisten_blocked_bg"), false);
-            } else if (attempt == 40
+            } else if (attempt == 120
                     && now - lastRelistenBubbleAt > 60000) {
                 // 1분 넘게 실행/전사가 안 끝나면 조용히 죽지 않고 알린다.
                 lastRelistenBubbleAt = now;
@@ -2757,7 +2757,7 @@ public class MainActivity extends Activity {
                 setStatus(t("relisten_waiting"));
                 addBubble(t("relisten_waiting"), false);
             }
-            if (attempt >= 200) {
+            if (attempt >= 600) {
                 // 5분 넘게 걸린 플래그는 죽은 것으로 보고 풀어 듣기를 되살린다.
                 DiagLog.log("asr", "재청취 강제 복원 reason=" + blocked
                         + " attempt=" + attempt);
@@ -2774,10 +2774,10 @@ public class MainActivity extends Activity {
                 setStatus(t("relisten_reset"));
                 addBubble(t("relisten_reset"), false);
                 if (relistenBlockedReason() == null) listenOnce();
-                else scheduleRelisten(token, 1500, 0);
+                else scheduleRelisten(token, 500, 0);
                 return;
             }
-            scheduleRelisten(token, 1500, attempt + 1);
+            scheduleRelisten(token, 500, attempt + 1);
         }, delayMs);
     }
 
@@ -2817,9 +2817,9 @@ public class MainActivity extends Activity {
         if (listening.get() || asrSessionActive.get()) return;  // 세션 중복 시작 금지 (5.5)
         // 5.5: 최소 재시작 간격 — 너무 잦은 시작이 띡띡 소리와 흔들림을 만든다
         long sinceLast = System.currentTimeMillis() - lastListenStartAt;
-        if (lastListenStartAt > 0 && sinceLast < 1200 && confirmLatch == null) {
+        if (lastListenStartAt > 0 && sinceLast < 400 && confirmLatch == null) {
             DiagLog.log("asr", "재시작 간격 너무 짧아 연기 " + sinceLast + "ms");
-            restartListening(1200 - sinceLast);
+            restartListening(400 - sinceLast);
             return;
         }
         // 배경에서는 듣기가 켜진 경우(팝업 초록)에만 듣는다 (확인 대답 듣기는 예외)
@@ -2901,7 +2901,7 @@ public class MainActivity extends Activity {
                         langDetectUnsupported = true;
                         appendLog("🌐 " + t("lang_detect_unsupported"));
                         if (confirmLatch != null) restartListeningForConfirm();
-                        else if (voiceMode.get() && !running.get()) restartListening(300);
+                        else if (voiceMode.get() && !running.get()) restartListening(120);
                         return;
                     }
                     if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
@@ -3182,11 +3182,11 @@ public class MainActivity extends Activity {
                 + " enrolledPitch=" + Math.round(enrolledPitch())
                 + " 무음연속=" + silentFails);
         showListening();
-        // 확인 대답은 짧게(대기 10초/최대 6초/침묵 0.9초),
-        // 일반 명령은 말 시작을 30초까지 기다리고 최대 15초, 침묵 1.2초에 종료
+        // 8.7 반응 속도: 확인 대답 침묵 0.65초, 일반 명령 침묵 0.8초에
+        // 종료해 전사를 더 빨리 시작한다 (호출 횟수는 그대로).
         final long waitMs = confirming ? 10000 : 30000;
         final long maxMs = confirming ? 6000 : 15000;
-        final long silenceMs = confirming ? 900 : 1200;
+        final long silenceMs = confirming ? 650 : 800;
         new Thread(() -> {
             GeminiRecorder.Result r = GeminiRecorder.recordUtterance(
                     recorderStop, waitMs, maxMs, silenceMs,
@@ -3237,7 +3237,7 @@ public class MainActivity extends Activity {
             // 그 외(배경 전환 등)에는 여기서 다시 예약해 조용히 죽지 않게 한다.
             if (voiceMode.get() && !listeningHalted() && !running.get()
                     && confirmLatch == null) {
-                restartListening(800);
+                restartListening(200);
             }
             return;
         }
@@ -3332,7 +3332,7 @@ public class MainActivity extends Activity {
                 addBubble(t("ambient_ignored"), false);
             }
             if (confirmLatch != null) restartListeningForConfirm();
-            else restartListening(800);
+            else restartListening(200);
             return;
         }
         // 전사 중: 파란 라이트(THINKING)로 작동 중임을 보여준다
@@ -3470,7 +3470,7 @@ public class MainActivity extends Activity {
                 if (confirmLatch != null) restartListeningForConfirm();
                 else if (voiceMode.get() && !running.get()
                         && !listeningHalted()) {
-                    restartListening(800);
+                    restartListening(200);
                 }
                 return;
             }
@@ -3529,12 +3529,12 @@ public class MainActivity extends Activity {
                                 "확인 빈 전사 2회, 취소하고 일반 듣기 복귀");
                         addBubble("확인 대답을 못 들어서 취소했어요.", false);
                         answerConfirm(false);
-                        restartListening(800);
+                        restartListening(200);
                     } else {
                         restartListeningForConfirm();
                     }
                 }
-                else restartListening(800);
+                else restartListening(200);
                 return;
             }
             final String heard = text.trim();
@@ -3553,7 +3553,7 @@ public class MainActivity extends Activity {
                         DiagLog.log("voice", "일시정지 확인 모드에서 다른 말이라 실행 안 함: "
                                 + heard);
                         finishListenMedia("pauseProbeNotPause");
-                        restartListening(800);
+                        restartListening(200);
                     }
                 });
                 return;
@@ -3817,7 +3817,7 @@ public class MainActivity extends Activity {
             addBubble(message, false);
         }
         if (voiceMode.get() && !running.get() && !listeningHalted()) {
-            restartListening(900);
+            restartListening(200);
         }
     }
 
@@ -3872,7 +3872,7 @@ public class MainActivity extends Activity {
                     setStatus(msg);
                     addBubble(msg, false);
                 });
-        if (voiceMode.get() && !listeningHalted()) restartListening(1200);
+        if (voiceMode.get() && !listeningHalted()) restartListening(250);
     }
 
     /** 들은 말 처리: 증거와 명확한 지시를 확인한 뒤에만 실행한다 (6.7). */
@@ -3893,7 +3893,7 @@ public class MainActivity extends Activity {
             appendLog("⏭ " + t("already_running"));
             setStatus(t("already_running"));
             addBubble(t("already_running"), false);
-            restartListening(1500);   // 7.0: 실행이 끝나면 반드시 다시 듣는다
+            restartListening(250);   // 7.0: 실행이 끝나면 반드시 다시 듣는다
             return;
         }
         // 빈 후보·중복 제거 (순서 유지), 점수도 같이 정리
@@ -4229,7 +4229,7 @@ public class MainActivity extends Activity {
                 + " remainingMs=" + GeminiClient.cooldownRemainingMs());
         showQuotaBubble(false);
         if (voiceMode.get() && !running.get() && !listeningHalted()) {
-            restartListening(800);
+            restartListening(200);
         }
     }
 
@@ -4267,7 +4267,7 @@ public class MainActivity extends Activity {
             finishListenMedia("systemHomeGoal");
             speak(msg);
             if (voiceMode.get() && !listeningHalted()) {
-                restartListening(900);
+                restartListening(200);
             }
         });
         return true;
@@ -4386,12 +4386,12 @@ public class MainActivity extends Activity {
             setStatus(msg);
             addBubble(msg, false);
             DiagLog.log("media", "스킵 실패: 접근성 없음 goal=" + goal);
-            if (voiceMode.get() && !listeningHalted()) restartListening(900);
+            if (voiceMode.get() && !listeningHalted()) restartListening(200);
             return true;
         }
         if (!running.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
-            restartListening(1500);
+            restartListening(250);
             return true;
         }
         currentGoal = goal;
@@ -4441,7 +4441,7 @@ public class MainActivity extends Activity {
             speak(msg);
             silentFails = 0;
             if (voiceMode.get() && !listeningHalted()) {
-                restartListening(ttsEnabled() ? 1500 : 300);
+                restartListening(ttsEnabled() ? 800 : 120);
             }
         }).start();
         return true;
@@ -4462,12 +4462,12 @@ public class MainActivity extends Activity {
             setStatus(msg);
             addBubble(msg, false);
             DiagLog.log("media", "가운데 영상 실패: 접근성 없음 goal=" + goal);
-            if (voiceMode.get() && !listeningHalted()) restartListening(900);
+            if (voiceMode.get() && !listeningHalted()) restartListening(200);
             return true;
         }
         if (!running.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
-            restartListening(1500);
+            restartListening(250);
             return true;
         }
         boolean play = hasPlayInstruction(goal)
@@ -4631,7 +4631,7 @@ public class MainActivity extends Activity {
             speak(msg);
             silentFails = 0;
             if (voiceMode.get() && !listeningHalted()) {
-                restartListening(ttsEnabled() ? 1500 : 300);
+                restartListening(ttsEnabled() ? 800 : 120);
             }
         }).start();
         return true;
@@ -4732,7 +4732,7 @@ public class MainActivity extends Activity {
                 finishListenMedia("closeAppGoal");
                 speak(msg);
                 if (voiceMode.get() && !listeningHalted()) {
-                    restartListening(900);
+                    restartListening(200);
                 }
             });
             return true;
@@ -4750,7 +4750,7 @@ public class MainActivity extends Activity {
         addBubble(msg, false);
         finishListenMedia(close ? "closeAppGoal" : "backGoal");
         speak(msg);
-        if (voiceMode.get() && !listeningHalted()) restartListening(900);
+        if (voiceMode.get() && !listeningHalted()) restartListening(200);
         return true;
     }
 
@@ -4809,7 +4809,7 @@ public class MainActivity extends Activity {
         addBubble(msg, false);
         speak(msg);
         silentFails = 0;
-        restartListening(1500);
+        restartListening(250);
         return true;
     }
 
@@ -4979,7 +4979,7 @@ public class MainActivity extends Activity {
                 commandGuard.clear();
                 finishListenMedia("confirmNo");
                 addBubble(t("no"), false);
-                restartListening(400);
+                restartListening(150);
             }
         }).start();
     }
@@ -5066,7 +5066,7 @@ public class MainActivity extends Activity {
                 speak(msg);
             });
             silentFails = 0;
-            restartListening(1500);
+            restartListening(250);
             return;
         }
         String msg;
@@ -5112,7 +5112,7 @@ public class MainActivity extends Activity {
         addBubble(msg, false);
         speak(msg);
         silentFails = 0;
-        restartListening(1500);
+        restartListening(250);
     }
 
     /** GitHub Releases 업데이트 확인. manual=false면 저장소 미입력/최신일 때 조용히 */
@@ -5319,7 +5319,7 @@ public class MainActivity extends Activity {
             setStatus(msg);
             addBubble(msg, false);
             speak(msg);
-            restartListening(800);
+            restartListening(200);
             return true;
         }
         if (edit) {
@@ -5372,12 +5372,12 @@ public class MainActivity extends Activity {
                     .setNegativeButton(t("vision_close"), (d, w) -> {
                         visionDialogOpen.set(false);
                         addBubble(t("vision_cancelled"), false);
-                        restartListening(600);
+                        restartListening(150);
                     })
                     .setOnCancelListener(d -> {
                         visionDialogOpen.set(false);
                         addBubble(t("vision_cancelled"), false);
-                        restartListening(600);
+                        restartListening(150);
                     })
                     .show();
         });
@@ -5386,7 +5386,7 @@ public class MainActivity extends Activity {
     private void startVisionPick(String question, boolean edit) {
         if (!visionBusy.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
-            restartListening(1500);   // 7.0: 비전 작업이 끝나면 다시 듣는다
+            restartListening(250);   // 7.0: 비전 작업이 끝나면 다시 듣는다
             return;
         }
         pendingVisionQuestion = question == null ? "" : question;
@@ -5407,7 +5407,7 @@ public class MainActivity extends Activity {
     private void startVisionCamera(String question, boolean edit) {
         if (!visionBusy.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
-            restartListening(1500);   // 7.0: 비전 작업이 끝나면 다시 듣는다
+            restartListening(250);   // 7.0: 비전 작업이 끝나면 다시 듣는다
             return;
         }
         pendingVisionQuestion = question == null ? "" : question;
@@ -5450,12 +5450,12 @@ public class MainActivity extends Activity {
             setEq(EqualizerView.WARN);
             setStatus(msg);
             addBubble(msg, false);
-            restartListening(800);
+            restartListening(200);
             return;
         }
         if (!visionBusy.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
-            restartListening(1500);   // 7.0: 비전 작업이 끝나면 다시 듣는다
+            restartListening(250);   // 7.0: 비전 작업이 끝나면 다시 듣는다
             return;
         }
         setEq(EqualizerView.THINKING);
@@ -5479,7 +5479,7 @@ public class MainActivity extends Activity {
             visionBusy.set(false);
             addBubble(t("vision_cancelled"), false);
             setStatus(t("vision_cancelled"));
-            restartListening(600);
+            restartListening(150);
             return;
         }
         final boolean edit = pendingVisionEdit;
@@ -5519,7 +5519,7 @@ public class MainActivity extends Activity {
             setEq(EqualizerView.WARN);
             setStatus(t("need_key"));
             addBubble(t("need_key"), false);
-            restartListening(800);
+            restartListening(200);
             return;
         }
         setEq(EqualizerView.THINKING);
@@ -5565,7 +5565,7 @@ public class MainActivity extends Activity {
             appendLog((finalOk ? "👀 " : "❌ ") + finalAnswer);
             addBubble(finalAnswer, false);
             speak(finalAnswer);
-            restartListening(800);
+            restartListening(200);
         }).start();
     }
 
@@ -5604,7 +5604,7 @@ public class MainActivity extends Activity {
     private void showEditedPhotoDialog(Bitmap preview, Uri shareUri) {
         if (isFinishing()) {
             if (!preview.isRecycled()) preview.recycle();
-            restartListening(600);
+            restartListening(150);
             return;
         }
         ImageView image = new ImageView(this);
@@ -5625,7 +5625,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton(t("vision_close"), null)
                 .setOnDismissListener(d -> {
                     if (!preview.isRecycled()) preview.recycle();
-                    if (!shareChosen[0]) restartListening(600);
+                    if (!shareChosen[0]) restartListening(150);
                 })
                 .create();
         dialog.show();
@@ -5658,7 +5658,7 @@ public class MainActivity extends Activity {
         });
         appendLog("❌ " + msg);
         addBubble(msg, false);
-        restartListening(800);
+        restartListening(200);
     }
 
     /**
@@ -5674,13 +5674,13 @@ public class MainActivity extends Activity {
             setEq(EqualizerView.WARN);
             setStatus(t("need_a11y"));
             addBubble(t("need_a11y"), false);
-            restartListening(900);   // 7.0: 실패해도 다음 지시는 듣는다
+            restartListening(200);   // 7.0: 실패해도 다음 지시는 듣는다
             return;
         }
         if (!running.compareAndSet(false, true)) {
             finishListenMedia("scrollAlreadyRunning");
             addBubble(t("already_running"), false);
-            restartListening(1500);   // 7.0: 실행이 끝나면 다시 듣는다
+            restartListening(250);   // 7.0: 실행이 끝나면 다시 듣는다
             return;
         }
         boolean forward = scrollDirection(goal) > 0;
@@ -5716,11 +5716,11 @@ public class MainActivity extends Activity {
                 DiagLog.log("scroll", "스크롤 실행 " + i + "/" + count
                         + " forward=" + forward + " done=" + doneCount);
                 if (i < count) {
-                    // 제스처(600ms)가 끝난 뒤 화면이 자리 잡을 간격.
-                    // 간격 없이 연속으로 그으면 한 번의 큰 스크롤처럼
-                    // 합쳐지거나 관성으로 더 미끄러진다.
+                    // 8.7: 제스처(350ms) 뒤 짧은 간격만 둔다.
+                    // 간격이 아예 없으면 한 번의 큰 스크롤처럼 합쳐질 수
+                    // 있어 250ms는 남겨 횟수 정확성을 유지한다.
                     try {
-                        Thread.sleep(700);
+                        Thread.sleep(250);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
@@ -5749,7 +5749,7 @@ public class MainActivity extends Activity {
             // 7.0: 스크롤을 다시 말하면 또 한 번 내려야 하므로,
             // 실행 뒤 듣기 세션을 반드시 다시 시작한다 (중복 차단 예외 유지).
             if (voiceMode.get() && !listeningHalted()) {
-                restartListening(ttsEnabled() ? 1500 : 300);
+                restartListening(ttsEnabled() ? 800 : 120);
             }
         }).start();
     }
@@ -5796,7 +5796,7 @@ public class MainActivity extends Activity {
                 setStatus(msg);
                 addBubble(msg, false);
                 finishListenMedia("youTubeHomeGoal");
-                if (voiceMode.get() && !listeningHalted()) restartListening(900);
+                if (voiceMode.get() && !listeningHalted()) restartListening(200);
             } else {
                 // 홈 탭을 못 찾으면 에이전트 루프로 넘긴다 (재귀 방지:
                 // goal에 표식을 붙이지 않고 직접 루프 진입 함수를 쓴다)
@@ -5881,7 +5881,7 @@ public class MainActivity extends Activity {
             appendLog("⏭ " + t("already_running") + ": " + goal);
             setStatus(t("already_running"));
             addBubble(t("already_running"), false);
-            restartListening(1500);   // 7.0: 실행이 끝나면 다시 듣는다
+            restartListening(250);   // 7.0: 실행이 끝나면 다시 듣는다
             return;
         }
         stopRequested.set(false);
@@ -5933,7 +5933,7 @@ public class MainActivity extends Activity {
                 ui.post(this::startVoiceModeExplicit);
             } else if (voiceMode.get() && !listeningHalted()) {
                 // 7.0: 어떤 명령이든 끝나면 듣기 세션을 반드시 다시 시작한다.
-                restartListening(ttsEnabled() ? 1500 : 300);
+                restartListening(ttsEnabled() ? 800 : 120);
             }
         }).start();
     }
