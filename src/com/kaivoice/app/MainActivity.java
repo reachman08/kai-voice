@@ -588,7 +588,7 @@ public class MainActivity extends Activity {
 
         // 4.2 카드: 동그라미 팝업 + 말풍선 대답 + 조용히 (음성 대답/삐 소리 기본 꺼짐)
         LinearLayout v42Card = card();
-        v42Card.addView(label("🫧 동그라미 팝업 · 💬 말풍선 대답 (4.5)", 15, TEXT, true));
+        v42Card.addView(label("🫧 동그라미 팝업 · 🏝️ 다이나믹 아일랜드 말풍선 (4.7)", 15, TEXT, true));
         TextView v42Desc = label("음성으로 지시하면 허락을 묻지 않고 바로 동작해요. "
                 + "대답은 음성이 아니라 말풍선으로 보여줘서 주변에 시끄럽지 않아요. "
                 + "다른 앱을 쓸 때는 작은 동그라미가 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
@@ -627,6 +627,32 @@ public class MainActivity extends Activity {
                 + "\"다른 앱 위에 표시\" 허용이 필요해요. 위 설정 카드의 말풍선 허용 버튼으로도 켤 수 있어요.", 13, SUB, false);
         circleDesc.setPadding(0, dp(4), 0, 0);
         v42Card.addView(circleDesc);
+
+        Switch islandSwitch = new Switch(this);
+        islandSwitch.setText("🏝️ 다이나믹 아일랜드 말풍선");
+        islandSwitch.setTextSize(16); islandSwitch.setTextColor(TEXT);
+        islandSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        islandSwitch.setChecked(prefs.getBoolean("bubble_island", true));
+        islandSwitch.setPadding(0, dp(16), 0, 0);
+        islandSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("bubble_island", checked).apply();
+            toast(checked
+                    ? "카메라 아래에서 알약이 펼쳐지는 말풍선으로 바꿨어요."
+                    : "기존 만화 말풍선으로 바꿨어요.");
+            // 미리보기: 지금 바로 어떻게 보이는지 보여준다
+            if (BubbleService.canShow(this)) {
+                BubbleService.show(this, checked
+                        ? "이렇게 카메라 아래에서 펼쳐져요."
+                        : "이렇게 만화 말풍선으로 나와요.", false);
+            }
+        });
+        v42Card.addView(islandSwitch);
+        TextView islandDesc = label("켜져 있으면(기본) 대답 말풍선이 아이폰 다이나믹 아일랜드처럼 "
+                + "화면 위쪽 카메라 아래에서 검은 알약 모양으로 부드럽게 펼쳐져요. "
+                + "글이 길면 알약이 아래로 늘어나고, 끝나면 작게 줄어들며 사라져요. "
+                + "끄면 예전처럼 동그라미 옆 만화 말풍선으로 나와요.", 13, SUB, false);
+        islandDesc.setPadding(0, dp(4), 0, 0);
+        v42Card.addView(islandDesc);
 
         Switch ttsSwitch = new Switch(this);
         ttsSwitch.setText("🔊 음성으로 대답하기");
