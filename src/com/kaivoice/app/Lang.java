@@ -1,0 +1,352 @@
+package com.kaivoice.app;
+
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** 지원 언어 목록과 UI 문구 번역 (핵심 문구: 한국어/영어/일본어/미얀마어/중국어/스페인어/프랑스어/독일어, 그 외 영어 폴백) */
+public class Lang {
+    public static class Entry {
+        public final String tag;      // BCP47, "auto"면 폰 언어
+        public final String nativeName;
+        public final String englishName;
+        Entry(String t, String n, String e) { tag = t; nativeName = n; englishName = e; }
+    }
+
+    public static final Entry[] ENTRIES = {
+        new Entry("auto", "자동 (폰 언어)", "Auto (phone language)"),
+        new Entry("ko-KR", "한국어", "Korean"),
+        new Entry("en-US", "English", "English"),
+        new Entry("ja-JP", "日本語", "Japanese"),
+        new Entry("zh-CN", "中文 (简体)", "Chinese (Simplified)"),
+        new Entry("zh-TW", "中文 (繁體)", "Chinese (Traditional)"),
+        new Entry("es-ES", "Español", "Spanish"),
+        new Entry("fr-FR", "Français", "French"),
+        new Entry("de-DE", "Deutsch", "German"),
+        new Entry("pt-BR", "Português", "Portuguese"),
+        new Entry("ru-RU", "Русский", "Russian"),
+        new Entry("ar-SA", "العربية", "Arabic"),
+        new Entry("hi-IN", "हिन्दी", "Hindi"),
+        new Entry("vi-VN", "Tiếng Việt", "Vietnamese"),
+        new Entry("id-ID", "Bahasa Indonesia", "Indonesian"),
+        new Entry("th-TH", "ไทย", "Thai"),
+        new Entry("my-MM", "မြန်မာ", "Burmese"),
+        new Entry("fil-PH", "Filipino", "Filipino"),
+        new Entry("tr-TR", "Türkçe", "Turkish"),
+        new Entry("it-IT", "Italiano", "Italian"),
+        new Entry("nl-NL", "Nederlands", "Dutch"),
+        new Entry("pl-PL", "Polski", "Polish"),
+        new Entry("uk-UA", "Українська", "Ukrainian"),
+        new Entry("bn-BD", "বাংলা", "Bengali"),
+        new Entry("ur-PK", "اردو", "Urdu"),
+        new Entry("fa-IR", "فارسی", "Persian"),
+        new Entry("ms-MY", "Bahasa Melayu", "Malay"),
+    };
+
+    /** 실제 사용할 Locale (auto면 폰 언어) */
+    public static Locale localeFor(String tag) {
+        if (tag == null || "auto".equals(tag)) return Locale.getDefault();
+        return Locale.forLanguageTag(tag);
+    }
+
+    public static String effectiveTag(String tag) {
+        Locale l = localeFor(tag);
+        String t = l.toLanguageTag();
+        return t.isEmpty() ? "en-US" : t;
+    }
+
+    public static String englishNameFor(String tag) {
+        String eff = effectiveTag(tag);
+        for (Entry e : ENTRIES) if (e.tag.equals(eff)) return e.englishName;
+        String lang = localeFor(tag).getLanguage();
+        for (Entry e : ENTRIES) if (e.tag.startsWith(lang + "-")) return e.englishName;
+        String name = localeFor(tag).getDisplayLanguage(Locale.ENGLISH);
+        return name.isEmpty() ? "English" : name;
+    }
+
+    public static String nativeNameFor(String tag) {
+        for (Entry e : ENTRIES) if (e.tag.equals(tag)) return e.nativeName;
+        return tag;
+    }
+
+    // ---- UI 문구 ----
+    private static final Map<String, Map<String, String>> STR = new HashMap<>();
+    private static void put(String lang, String key, String val) {
+        Map<String, String> m = STR.get(lang);
+        if (m == null) { m = new HashMap<>(); STR.put(lang, m); }
+        m.put(key, val);
+    }
+    static {
+        // key: subtitle,status,ready,listening,thinking,running,voice_cmd,stop_btn,start_btn,
+        // text_cmd,run,hint,log,history,settings,a11y_on,a11y_off,a11y_btn,language,api_key,save_key,
+        // key_hint,footer,done,stopped,confirm_title,confirm_msg,yes,no,not_heard,need_key,need_a11y
+        String[][] ko = {
+            {"subtitle","말로 시키면 AI가 폰을 조작해 드려요"},{"status","지금 상태"},
+            {"ready","준비됐어요. 말씀하세요."},{"listening","🎧 듣는 중이에요. 말씀하세요."},
+            {"thinking","🤔 생각 중이에요..."},{"running","▶️ 실행 중이에요..."},
+            {"voice_cmd","음성 명령 (자동으로 들어요)"},{"stop_btn","⏹  듣기 멈추기"},
+            {"start_btn","🎤  다시 듣기 시작"},{"text_cmd","글자로 명령하기 (보조)"},
+            {"run","실행하기"},{"hint","예: \"유튜브 열어서 BTS 검색해줘\"  ·  끝낼 때는 \"종료\"라고 말하세요"},
+            {"log","실행 과정"},{"history","지난 명령"},{"settings","설정"},
+            {"a11y_on","✅ 화면 조작 기능: 켜져 있어요"},{"a11y_off","⚠️ 화면 조작 기능: 꺼져 있어요 (아래 버튼에서 켜주세요)"},
+            {"a11y_btn","접근성 설정 열기"},{"language","언어 / Language"},
+            {"api_key","Gemini API 키"},{"save_key","키 저장하기"},
+            {"key_hint","키는 이 폰에만 저장되고, 다른 곳으로 보내지 않아요."},
+            {"footer","결제·삭제·전송 같은 위험한 동작은 실행 전에 음성으로 꼭 물어봐요."},
+            {"done","완료했어요."},{"stopped","듣기를 멈췄어요. 다시 시작하려면 버튼을 누르세요."},
+            {"confirm_title","⚠️ 확인이 필요해요"},{"confirm_msg","위험할 수 있는 동작이에요. 실행할까요? \"예\" 또는 \"아니오\"라고 말하세요."},
+            {"yes","실행하기"},{"no","취소"},{"not_heard","잘 못 들었어요. 다시 말씀해 주세요."},
+            {"need_key","⚠️ API 키가 필요해요. 아래 설정에서 넣어주세요."},
+            {"need_a11y","⚠️ 접근성 설정에서 KaiVoice을 켜주세요."},
+            {"saved","저장했어요."},{"lang_saved","언어를 바꿨어요."},
+        };
+        String[][] en = {
+            {"subtitle","Just speak — AI operates your phone for you"},{"status","Status"},
+            {"ready","Ready. Please speak."},{"listening","🎧 Listening… please speak."},
+            {"thinking","🤔 Thinking…"},{"running","▶️ Working…"},
+            {"voice_cmd","Voice command (listens automatically)"},{"stop_btn","⏹  Stop listening"},
+            {"start_btn","🎤  Start listening again"},{"text_cmd","Type a command (backup)"},
+            {"run","Run"},{"hint","e.g. \"Open YouTube and search BTS\" · Say \"stop\" to finish"},
+            {"log","Progress"},{"history","Past commands"},{"settings","Settings"},
+            {"a11y_on","✅ Screen control: ON"},{"a11y_off","⚠️ Screen control: OFF (turn it on below)"},
+            {"a11y_btn","Open accessibility settings"},{"language","Language / 언어"},
+            {"api_key","Gemini API key"},{"save_key","Save key"},
+            {"key_hint","The key is stored only on this phone."},
+            {"footer","Risky actions like payment, delete or send always ask by voice first."},
+            {"done","Done."},{"stopped","Stopped listening. Tap the button to start again."},
+            {"confirm_title","⚠️ Confirmation needed"},{"confirm_msg","This may be risky. Shall I do it? Say \"yes\" or \"no\"."},
+            {"yes","Do it"},{"no","Cancel"},{"not_heard","I didn't catch that. Please say it again."},
+            {"need_key","⚠️ API key needed. Add it in Settings below."},
+            {"need_a11y","⚠️ Turn on KaiVoice in accessibility settings."},
+            {"saved","Saved."},{"lang_saved","Language changed."},
+        };
+        String[][] ja = {
+            {"subtitle","話しかけるだけでAIがスマホを操作します"},{"status","現在の状態"},
+            {"ready","準備できました。話してください。"},{"listening","🎧 聞いています。話してください。"},
+            {"thinking","🤔 考えています…"},{"running","▶️ 実行しています…"},
+            {"voice_cmd","音声コマンド（自動で聞きます）"},{"stop_btn","⏹  聞くのを止める"},
+            {"start_btn","🎤  もう一度聞く"},{"text_cmd","文字で命令（補助）"},
+            {"run","実行する"},{"hint","例：「YouTubeを開いてBTSを検索して」・終わるときは「終了」と言ってください"},
+            {"log","実行の様子"},{"history","過去の命令"},{"settings","設定"},
+            {"a11y_on","✅ 画面操作：オン"},{"a11y_off","⚠️ 画面操作：オフ（下のボタンでオンに）"},
+            {"a11y_btn","ユーザー補助設定を開く"},{"language","言語 / Language"},
+            {"api_key","Gemini APIキー"},{"save_key","キーを保存"},
+            {"key_hint","キーはこのスマホにだけ保存されます。"},
+            {"footer","支払い・削除・送信などの危険な操作は、実行前に音声で確認します。"},
+            {"done","完了しました。"},{"stopped","聞くのを止めました。再開はボタンを押してください。"},
+            {"confirm_title","⚠️ 確認が必要です"},{"confirm_msg","危険な操作かもしれません。実行しますか？「はい」か「いいえ」と言ってください。"},
+            {"yes","実行する"},{"no","キャンセル"},{"not_heard","聞き取れませんでした。もう一度言ってください。"},
+            {"need_key","⚠️ APIキーが必要です。下の設定で入力してください。"},
+            {"need_a11y","⚠️ ユーザー補助設定でKaiVoiceをオンにしてください。"},
+            {"saved","保存しました。"},{"lang_saved","言語を変更しました。"},
+        };
+        String[][] my = {
+            {"subtitle","ပြောလိုက်ရုံနဲ့ AI က ဖုန်းကို သုံးပေးပါမယ်"},{"status","ယခုအခြေအနေ"},
+            {"ready","အဆင်သင့်ဖြစ်ပါပြီ။ ပြောပါ။"},{"listening","🎧 နားထောင်နေပါတယ်။ ပြောပါ။"},
+            {"thinking","🤔 စဉ်းစားနေပါတယ်…"},{"running","▶️ လုပ်ဆောင်နေပါတယ်…"},
+            {"voice_cmd","အသံအမိန့် (အလိုအလျောက် နားထောင်ပါတယ်)"},{"stop_btn","⏹  နားထောင်ခြင်း ရပ်ရန်"},
+            {"start_btn","🎤  ပြန်နားထောင်ရန်"},{"text_cmd","စာရိုက်၍ အမိန့်ပေးရန် (အရန်)"},
+            {"run","လုပ်ဆောင်ရန်"},{"hint","ဥပမာ - \"YouTube ဖွင့်ပြီး BTS ရှာပေးပါ\" · ပြီးဆုံးရန် \"ရပ်ပါ\" ဟုပြောပါ"},
+            {"log","လုပ်ဆောင်မှု အဆင့်များ"},{"history","ယခင်အမိန့်များ"},{"settings","ဆက်တင်"},
+            {"a11y_on","✅ မျက်နှာပြင် ထိန်းချုပ်မှု - ဖွင့်ထားပါတယ်"},{"a11y_off","⚠️ မျက်နှာပြင် ထိန်းချုပ်မှု - ပိတ်ထားပါတယ် (အောက်ခလုတ်တွင် ဖွင့်ပါ)"},
+            {"a11y_btn","Accessibility ဆက်တင် ဖွင့်ရန်"},{"language","ဘာသာစကား / Language"},
+            {"api_key","Gemini API key"},{"save_key","Key သိမ်းရန်"},
+            {"key_hint","Key ကို ဒီဖုန်းတွင်သာ သိမ်းထားပါတယ်။"},
+            {"footer","ငွေပေးချေခြင်း၊ ဖျက်ခြင်း၊ ပို့ခြင်းကဲ့သို့ အန္တရာယ်ရှိသော လုပ်ဆောင်ချက်များကို မလုပ်မီ အသံဖြင့် မေးပါမယ်။"},
+            {"done","ပြီးပါပြီ။"},{"stopped","နားထောင်ခြင်း ရပ်လိုက်ပါပြီ။ ပြန်စရန် ခလုတ်နှိပ်ပါ။"},
+            {"confirm_title","⚠️ အတည်ပြုရန် လိုအပ်ပါတယ်"},{"confirm_msg","အန္တရာယ်ရှိနိုင်သော လုပ်ဆောင်ချက်ဖြစ်ပါတယ်။ လုပ်ဆောင်ရမလား? \"ဟုတ်ကဲ့\" သို့မဟုတ် \"မဟုတ်ဘူး\" ဟုပြောပါ။"},
+            {"yes","လုပ်ဆောင်ရန်"},{"no","မလုပ်တော့ပါ"},{"not_heard","မကြားလိုက်ပါ။ ပြန်ပြောပေးပါ။"},
+            {"need_key","⚠️ API key လိုအပ်ပါတယ်။ အောက် ဆက်တင်တွင် ထည့်ပါ။"},
+            {"need_a11y","⚠️ Accessibility ဆက်တင်တွင် KaiVoice ကို ဖွင့်ပါ။"},
+            {"saved","သိမ်းပြီးပါပြီ။"},{"lang_saved","ဘာသာစကား ပြောင်းပြီးပါပြီ။"},
+        };
+        String[][] zh = {
+            {"subtitle","开口说话，AI 帮您操作手机"},{"status","当前状态"},
+            {"ready","准备好了，请说话。"},{"listening","🎧 正在听，请说话。"},
+            {"thinking","🤔 思考中…"},{"running","▶️ 执行中…"},
+            {"voice_cmd","语音命令（自动聆听）"},{"stop_btn","⏹  停止聆听"},
+            {"start_btn","🎤  重新开始聆听"},{"text_cmd","打字命令（备用）"},
+            {"run","执行"},{"hint","例如：“打开YouTube搜索BTS”· 说“结束”停止"},
+            {"log","执行过程"},{"history","历史命令"},{"settings","设置"},
+            {"a11y_on","✅ 屏幕操作：已开启"},{"a11y_off","⚠️ 屏幕操作：已关闭（在下方开启）"},
+            {"a11y_btn","打开无障碍设置"},{"language","语言 / Language"},
+            {"api_key","Gemini API 密钥"},{"save_key","保存密钥"},
+            {"key_hint","密钥只保存在这台手机上。"},
+            {"footer","付款、删除、发送等危险操作会先语音确认。"},
+            {"done","完成。"},{"stopped","已停止聆听。点按钮重新开始。"},
+            {"confirm_title","⚠️ 需要确认"},{"confirm_msg","这可能是危险操作。要执行吗？请说“是”或“否”。"},
+            {"yes","执行"},{"no","取消"},{"not_heard","没听清，请再说一次。"},
+            {"need_key","⚠️ 需要 API 密钥，请在下方设置中添加。"},
+            {"need_a11y","⚠️ 请在无障碍设置中开启 KaiVoice。"},
+            {"saved","已保存。"},{"lang_saved","语言已更改。"},
+        };
+        String[][] es = {
+            {"subtitle","Habla y la IA usa tu teléfono por ti"},{"status","Estado"},
+            {"ready","Listo. Habla, por favor."},{"listening","🎧 Escuchando… habla, por favor."},
+            {"thinking","🤔 Pensando…"},{"running","▶️ Trabajando…"},
+            {"voice_cmd","Comando de voz (escucha automática)"},{"stop_btn","⏹  Dejar de escuchar"},
+            {"start_btn","🎤  Escuchar de nuevo"},{"text_cmd","Escribir comando (respaldo)"},
+            {"run","Ejecutar"},{"hint","Ej.: \"Abre YouTube y busca BTS\" · Di \"parar\" para terminar"},
+            {"log","Progreso"},{"history","Comandos anteriores"},{"settings","Ajustes"},
+            {"a11y_on","✅ Control de pantalla: ACTIVADO"},{"a11y_off","⚠️ Control de pantalla: DESACTIVADO"},
+            {"a11y_btn","Abrir ajustes de accesibilidad"},{"language","Idioma / Language"},
+            {"api_key","Clave API de Gemini"},{"save_key","Guardar clave"},
+            {"key_hint","La clave se guarda solo en este teléfono."},
+            {"footer","Acciones riesgosas como pagar, borrar o enviar siempre preguntan por voz."},
+            {"done","Hecho."},{"stopped","Dejé de escuchar. Toca el botón para empezar de nuevo."},
+            {"confirm_title","⚠️ Confirmación necesaria"},{"confirm_msg","Esto puede ser riesgoso. ¿Lo hago? Di \"sí\" o \"no\"."},
+            {"yes","Hacerlo"},{"no","Cancelar"},{"not_heard","No te entendí. Repítelo, por favor."},
+            {"need_key","⚠️ Se necesita la clave API. Añádela en Ajustes."},
+            {"need_a11y","⚠️ Activa KaiVoice en accesibilidad."},
+            {"saved","Guardado."},{"lang_saved","Idioma cambiado."},
+        };
+        String[][] fr = {
+            {"subtitle","Parlez, l'IA utilise votre téléphone pour vous"},{"status","État"},
+            {"ready","Prêt. Parlez, s'il vous plaît."},{"listening","🎧 J'écoute… parlez, s'il vous plaît."},
+            {"thinking","🤔 Je réfléchis…"},{"running","▶️ En cours…"},
+            {"voice_cmd","Commande vocale (écoute automatique)"},{"stop_btn","⏹  Arrêter d'écouter"},
+            {"start_btn","🎤  Écouter à nouveau"},{"text_cmd","Taper une commande (secours)"},
+            {"run","Exécuter"},{"hint","Ex. : « Ouvre YouTube et cherche BTS » · Dites « stop » pour finir"},
+            {"log","Progression"},{"history","Commandes passées"},{"settings","Réglages"},
+            {"a11y_on","✅ Contrôle de l'écran : ACTIVÉ"},{"a11y_off","⚠️ Contrôle de l'écran : DÉSACTIVÉ"},
+            {"a11y_btn","Ouvrir les réglages d'accessibilité"},{"language","Langue / Language"},
+            {"api_key","Clé API Gemini"},{"save_key","Enregistrer la clé"},
+            {"key_hint","La clé reste uniquement sur ce téléphone."},
+            {"footer","Les actions risquées (payer, supprimer, envoyer) demandent toujours par la voix."},
+            {"done","Terminé."},{"stopped","J'ai arrêté d'écouter. Touchez le bouton pour recommencer."},
+            {"confirm_title","⚠️ Confirmation requise"},{"confirm_msg","Ceci peut être risqué. Je le fais ? Dites « oui » ou « non »."},
+            {"yes","Le faire"},{"no","Annuler"},{"not_heard","Je n'ai pas compris. Répétez, s'il vous plaît."},
+            {"need_key","⚠️ Clé API requise. Ajoutez-la dans les Réglages."},
+            {"need_a11y","⚠️ Activez KaiVoice dans l'accessibilité."},
+            {"saved","Enregistré."},{"lang_saved","Langue changée."},
+        };
+        String[][] de = {
+            {"subtitle","Sprich einfach — die KI bedient dein Handy"},{"status","Status"},
+            {"ready","Bereit. Bitte sprich."},{"listening","🎧 Ich höre zu… bitte sprich."},
+            {"thinking","🤔 Ich denke nach…"},{"running","▶️ Ich arbeite…"},
+            {"voice_cmd","Sprachbefehl (hört automatisch zu)"},{"stop_btn","⏹  Zuhören stoppen"},
+            {"start_btn","🎤  Wieder zuhören"},{"text_cmd","Befehl tippen (Ersatz)"},
+            {"run","Ausführen"},{"hint","z. B. „Öffne YouTube und suche BTS“ · Sage „Stopp“ zum Beenden"},
+            {"log","Fortschritt"},{"history","Frühere Befehle"},{"settings","Einstellungen"},
+            {"a11y_on","✅ Bildschirmsteuerung: AN"},{"a11y_off","⚠️ Bildschirmsteuerung: AUS"},
+            {"a11y_btn","Bedienungshilfen öffnen"},{"language","Sprache / Language"},
+            {"api_key","Gemini API-Schlüssel"},{"save_key","Schlüssel speichern"},
+            {"key_hint","Der Schlüssel bleibt nur auf diesem Handy."},
+            {"footer","Riskante Aktionen wie Bezahlen, Löschen oder Senden fragen immer per Stimme."},
+            {"done","Fertig."},{"stopped","Zuhören gestoppt. Tippe auf die Schaltfläche, um neu zu starten."},
+            {"confirm_title","⚠️ Bestätigung nötig"},{"confirm_msg","Das könnte riskant sein. Soll ich es tun? Sage „ja“ oder „nein“."},
+            {"yes","Tun"},{"no","Abbrechen"},{"not_heard","Nicht verstanden. Bitte wiederhole es."},
+            {"need_key","⚠️ API-Schlüssel nötig. In den Einstellungen hinzufügen."},
+            {"need_a11y","⚠️ KaiVoice in den Bedienungshilfen einschalten."},
+            {"saved","Gespeichert."},{"lang_saved","Sprache geändert."},
+        };
+        for (String[] p : ko) put("ko", p[0], p[1]);
+        for (String[] p : en) put("en", p[0], p[1]);
+        for (String[] p : ja) put("ja", p[0], p[1]);
+        for (String[] p : my) put("my", p[0], p[1]);
+        for (String[] p : zh) put("zh", p[0], p[1]);
+        for (String[] p : es) put("es", p[0], p[1]);
+        for (String[] p : fr) put("fr", p[0], p[1]);
+        for (String[] p : de) put("de", p[0], p[1]);
+
+        // 말풍선 문구
+        put("ko", "chat", "대화");
+        put("ko", "overlay_btn", "💬 다른 앱 위에 말풍선 표시 허용하기");
+        put("ko", "overlay_on", "✅ 말풍선 오버레이: 켜져 있어요");
+        put("ko", "overlay_off", "💬 말풍선 오버레이: 꺼져 있어요 (허용하면 다른 앱 위에도 떠요)");
+        put("en", "chat", "Conversation");
+        put("en", "overlay_btn", "💬 Allow chat bubble over other apps");
+        put("en", "overlay_on", "✅ Bubble overlay: ON");
+        put("en", "overlay_off", "💬 Bubble overlay: OFF (allow it to float over other apps)");
+        put("ja", "chat", "会話");
+        put("ja", "overlay_btn", "💬 他のアプリの上に吹き出しを表示");
+        put("ja", "overlay_on", "✅ 吹き出しオーバーレイ：オン");
+        put("ja", "overlay_off", "💬 吹き出しオーバーレイ：オフ");
+        put("my", "chat", "စကားပြောခန်း");
+        put("my", "overlay_btn", "💬 အခြား app များအပေါ် စကားပြောဘောင် ပြရန် ခွင့်ပြုပါ");
+        put("my", "overlay_on", "✅ စကားပြောဘောင် - ဖွင့်ထားပါတယ်");
+        put("my", "overlay_off", "💬 စကားပြောဘောင် - ပိတ်ထားပါတယ်");
+
+        // 소리 구분 보호 기능 (3.0)
+        put("ko","guard_title","🛡 소리 구분 보호 (영상·주변 소리 오인 방지)");
+        put("ko","guard_media","영상 소리가 나면 듣기 멈추기");
+        put("ko","guard_media_desc","유튜브 등 영상·음악이 재생 중이면 자동으로 듣기를 멈춰요. 영상 속 말을 내 명령으로 잘못 듣지 않게 해줍니다. 영상이 끝나면 다시 들어요.");
+        put("ko","guard_noise","작은 소리·잡음 무시하기");
+        put("ko","guard_noise_desc","또렷하지 않은 소리나 너무 짧은 소리는 명령으로 실행하지 않아요.");
+        put("ko","guard_confirm","실행 전에 확인하기");
+        put("ko","guard_confirm_desc","들은 명령을 말풍선으로 먼저 보여주고, \"예\"라고 대답해야 실행해요. 주변 소리를 잘못 들었을 때 막아줍니다.");
+        put("ko","guard_voice","내 목소리 확인하기 (선택)");
+        put("ko","guard_voice_desc","먼저 아래에서 내 목소리를 등록하세요. 켜면 명령 전에 짧게 목소리를 확인해요. 등록한 목소리와 다르면 무시합니다. 대신 두 번 말해야 해요.");
+        put("ko","voice_enroll","🎙 내 목소리 등록하기");
+        put("ko","voice_enrolled","✅ 내 목소리 등록됨");
+        put("ko","voice_not_enrolled","아직 내 목소리가 등록되지 않았어요");
+        put("ko","voice_enroll_msg","버튼을 누른 뒤 3초 동안 평소 목소리로 아무 말이나 해주세요. 예: \"안녕하세요, 저는 잘 지내요\"");
+        put("ko","voice_enroll_done","내 목소리를 등록했어요.");
+        put("ko","voice_enroll_fail","목소리를 잘 못 들었어요. 조용한 곳에서 다시 해주세요.");
+        put("ko","voice_delete","등록한 목소리 지우기");
+        put("ko","media_paused","🔇 영상 소리가 나고 있어 듣기를 멈췄어요. 영상이 끝나면 다시 들을게요.");
+        put("ko","media_resumed","🎧 영상 소리가 끝났어요. 다시 듣는 중이에요.");
+        put("ko","heard_confirm","이렇게 이해했어요: \"%s\" 실행할까요? \"예\" 또는 \"아니오\"라고 말하세요.");
+        put("ko","ignored_noise","작은 소리라 무시했어요.");
+        put("ko","voice_gate","🎙 목소리 확인 중이에요. 아무 말이나 짧게 해주세요.");
+        put("ko","voice_mismatch","등록된 목소리와 달라서 무시했어요.");
+        put("ko","voice_match","✅ 내 목소리 확인됐어요. 이제 명령을 말씀하세요.");
+        put("en","guard_title","🛡 Sound guard (ignore video/ambient sound)");
+        put("en","guard_media","Pause listening while media plays");
+        put("en","guard_media_desc","While a video or music is playing, listening pauses so speech in the video is not taken as your command. It resumes when playback ends.");
+        put("en","guard_noise","Ignore faint noise");
+        put("en","guard_noise_desc","Unclear or very short sounds are not run as commands.");
+        put("en","guard_confirm","Confirm before running");
+        put("en","guard_confirm_desc","Shows what was heard in a bubble first; it runs only if you say yes.");
+        put("en","guard_voice","Check my voice (optional)");
+        put("en","guard_voice_desc","Enroll your voice below first. When on, your voice is briefly checked before each command; a different voice is ignored. You speak twice.");
+        put("en","voice_enroll","🎙 Enroll my voice");
+        put("en","voice_enrolled","✅ My voice is enrolled");
+        put("en","voice_not_enrolled","My voice is not enrolled yet");
+        put("en","voice_enroll_msg","After tapping, speak normally for 3 seconds. e.g. \"Hello, I am doing well\"");
+        put("en","voice_enroll_done","Your voice is enrolled.");
+        put("en","voice_enroll_fail","I could not hear your voice well. Please retry somewhere quiet.");
+        put("en","voice_delete","Delete enrolled voice");
+        put("en","media_paused","🔇 Media is playing, so I paused listening. I will resume when it ends.");
+        put("en","media_resumed","🎧 Media ended. Listening again.");
+        put("en","heard_confirm","I understood: \"%s\" Shall I run it? Say yes or no.");
+        put("en","ignored_noise","Ignored a faint sound.");
+        put("en","voice_gate","🎙 Checking your voice. Please say something short.");
+        put("en","voice_mismatch","That voice differs from the enrolled voice, so I ignored it.");
+        put("en","voice_match","✅ Voice confirmed. Now please give your command.");
+    }
+
+    /** UI 문구: 선택 언어 -> 영어 폴백 */
+    public static String s(String tag, String key) {
+        String lang = localeFor(tag).getLanguage();
+        Map<String, String> m = STR.get(lang);
+        if (m != null && m.containsKey(key)) return m.get(key);
+        Map<String, String> en = STR.get("en");
+        if (en != null && en.containsKey(key)) return en.get(key);
+        return key;
+    }
+
+    // ---- 음성 전용 명령 단어 ----
+    public static boolean isStopWord(String text) {
+        String t = text.trim().toLowerCase(Locale.ROOT);
+        String[] words = {"종료","그만","멈춰","중단","끝","stop","quit","exit","終了","やめて","停止",
+            "结束","停止","parar","detente","arrête","stopp","halt","остановись","стоп","रुको","بند",
+            "dừng","berhenti","หยุด","ရပ်ပါ","ရပ်","tigil","dur","fermati","stoppen","zatrzymaj",
+            "зупинись","থামো","رکو","توقف","berhenti"};
+        for (String w : words) if (t.equals(w) || t.startsWith(w + " ") || t.endsWith(" " + w)) return true;
+        return false;
+    }
+
+    public static Boolean parseYesNo(String text) {
+        String t = text.trim().toLowerCase(Locale.ROOT);
+        String[] yes = {"예","네","응","그래","실행","해줘","yes","yeah","ok","okay","はい","うん","是","好","可以",
+            "sí","si","oui","ja","да","हाँ","نعم","có","ya","ใช่","ဟုတ်ကဲ့","oo","evet","sì","ja","tak",
+            "так","হ্যাঁ","ہاں","بله","ya"};
+        String[] no = {"아니오","아니","취소","하지마","no","nope","いいえ","やめて","否","不","不要","no","non",
+            "nein","нет","नहीं","لا","không","tidak","ไม่","မဟုတ်ဘူး","hindi","hayır","no","nee","nie",
+            "ні","না","نہیں","نه","tidak"};
+        for (String w : yes) if (t.equals(w) || t.startsWith(w)) return Boolean.TRUE;
+        for (String w : no) if (t.equals(w) || t.startsWith(w)) return Boolean.FALSE;
+        return null;
+    }
+}
