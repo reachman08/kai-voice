@@ -439,7 +439,7 @@ public class Lang {
         put("ko","voice_gate","🎙 목소리 확인 중이에요. 아무 말이나 짧게 해주세요.");
         put("ko","voice_mismatch","등록된 목소리와 달라서 무시했어요.");
         put("ko","voice_match","✅ 내 목소리 확인됐어요. 이제 명령을 말씀하세요.");
-        put("ko","quiet_stopped","🔇 조용해서 듣기를 멈췄어요. 다시 지시하려면 동그라미를 누르거나 시작 버튼을 눌러주세요.");
+        put("ko","quiet_stopped","🔇 조용해서 듣기를 멈췄어요. 다시 지시하려면 팝업을 누르거나 시작 버튼을 눌러주세요.");
         put("ko","popup_stopped","⏹ 듣기를 멈췄어요. 다시 쓰려면 KaiVoice 앱을 여세요.");
         put("en","guard_title","🛡 Sound guard (ignore video/ambient sound)");
         put("en","guard_media","Pause listening while media plays");
