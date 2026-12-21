@@ -1,0 +1,224 @@
+package com.kaivoice.app;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 화면을 세세하게 읽고 터치/제스처/입력/시스템 동작을 대신 실행하는 서비스 */
+public class PilotAccessibilityService extends AccessibilityService {
+
+    public static PilotAccessibilityService instance;
+    private final List<AccessibilityNodeInfo> lastNodes = new ArrayList<>();
+    private static final int MAX_NODES = 150;
+
+    @Override protected void onServiceConnected() { instance = this; }
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+    @Override public void onInterrupt() { }
+    @Override public boolean onUnbind(android.content.Intent intent) {
+        instance = null;
+        return super.onUnbind(intent);
+    }
+
+    /**
+     * 현재 화면을 상세 목록으로 반환.
+     * 형식: [번호] "글자" 종류 상태 bounds=[l,t,r,b] center=(x,y)
+     * 종류: 버튼/입력칸/스위치/체크박스/스크롤영역/글자/이미지 등
+     * 상태: 켜짐/꺼짐, 선택됨, 비활성, 긴클릭가능, 포커스
+     */
+    public synchronized String dumpScreen() {
+        lastNodes.clear();
+        StringBuilder sb = new StringBuilder();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        sb.append("화면크기: ").append(dm.widthPixels).append("x").append(dm.heightPixels).append("\n");
+        if (root == null) return sb + "(화면을 읽을 수 없습니다)";
+        sb.append("현재 앱: ").append(root.getPackageName()).append("\n");
+        collect(root, sb, 0);
+        if (lastNodes.isEmpty()) sb.append("(읽을 수 있는 요소가 없습니다. 좌표 탭을 쓰세요)\n");
+        return sb.toString();
+    }
+
+    private void collect(AccessibilityNodeInfo node, StringBuilder sb, int depth) {
+        if (node == null || lastNodes.size() >= MAX_NODES || depth > 40) return;
+        CharSequence text = node.getText();
+        CharSequence desc = node.getContentDescription();
+        CharSequence hint = Build.VERSION.SDK_INT >= 26 ? node.getHintText() : null;
+        String label = text != null && text.length() > 0 ? text.toString()
+                : (desc != null ? desc.toString() : "");
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        boolean visible = node.isVisibleToUser() && b.width() > 0 && b.height() > 0;
+        boolean interesting = label.length() > 0 || node.isClickable() || node.isLongClickable()
+                || node.isEditable() || node.isScrollable() || node.isCheckable();
+        if (visible && interesting) {
+            int idx = lastNodes.size();
+            lastNodes.add(AccessibilityNodeInfo.obtain(node));
+            sb.append("[").append(idx).append("] ");
+            if (label.length() > 0) sb.append('"').append(truncate(label)).append("\" ");
+            sb.append(kindOf(node));
+            if (node.isCheckable()) sb.append(node.isChecked() ? " 상태:켜짐" : " 상태:꺼짐");
+            if (node.isSelected()) sb.append(" 선택됨");
+            if (!node.isEnabled()) sb.append(" 비활성");
+            if (node.isFocused()) sb.append(" 포커스");
+            if (node.isLongClickable()) sb.append(" 긴클릭가능");
+            if (node.isScrollable()) sb.append(" 스크롤가능");
+            if (node.isEditable() && hint != null && hint.length() > 0)
+                sb.append(" 힌트:\"").append(truncate(hint.toString())).append('"');
+            String vid = node.getViewIdResourceName();
+            if (vid != null && vid.contains("/")) sb.append(" id:").append(vid.substring(vid.indexOf('/') + 1));
+            sb.append(" bounds=[").append(b.left).append(',').append(b.top).append(',')
+              .append(b.right).append(',').append(b.bottom).append(']');
+            sb.append(" center=(").append(b.centerX()).append(',').append(b.centerY()).append(")\n");
+        }
+        for (int i = 0; i < node.getChildCount(); i++) collect(node.getChild(i), sb, depth + 1);
+    }
+
+    private String truncate(String s) {
+        s = s.replace("\n", " ");
+        return s.length() > 80 ? s.substring(0, 80) + "…" : s;
+    }
+
+    private String kindOf(AccessibilityNodeInfo n) {
+        String cls = n.getClassName() != null ? n.getClassName().toString() : "";
+        if (n.isEditable()) return "입력칸";
+        if (cls.contains("Switch") || cls.contains("Toggle")) return "스위치";
+        if (cls.contains("CheckBox")) return "체크박스";
+        if (cls.contains("RadioButton")) return "라디오버튼";
+        if (cls.contains("SeekBar")) return "슬라이더";
+        if (n.isScrollable()) return "스크롤영역";
+        if (cls.contains("Button")) return "버튼";
+        if (cls.contains("Image")) return "이미지";
+        if (n.isClickable()) return "누를수있음";
+        return "글자";
+    }
+
+    private AccessibilityNodeInfo nodeAt(int idx) {
+        return (idx >= 0 && idx < lastNodes.size()) ? lastNodes.get(idx) : null;
+    }
+
+    public synchronized boolean clickIndex(int idx) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return false;
+        AccessibilityNodeInfo cur = node;
+        while (cur != null) {
+            if (cur.isClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+            cur = cur.getParent();
+        }
+        Rect b = new Rect(); node.getBoundsInScreen(b);
+        return tap(b.centerX(), b.centerY());
+    }
+
+    public synchronized boolean longClickIndex(int idx) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return false;
+        AccessibilityNodeInfo cur = node;
+        while (cur != null) {
+            if (cur.isLongClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true;
+            cur = cur.getParent();
+        }
+        Rect b = new Rect(); node.getBoundsInScreen(b);
+        return longTap(b.centerX(), b.centerY());
+    }
+
+    /** 특정 요소(스크롤 영역) 안에서 스크롤 */
+    public synchronized boolean scrollIndex(int idx, boolean forward) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return swipe(forward);
+        AccessibilityNodeInfo cur = node;
+        while (cur != null) {
+            if (cur.isScrollable()) {
+                int act = forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                        : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+                if (cur.performAction(act)) return true;
+            }
+            cur = cur.getParent();
+        }
+        Rect b = new Rect(); node.getBoundsInScreen(b);
+        return swipeCoords(b.centerX(), forward ? (int)(b.bottom - b.height()*0.2) : (int)(b.top + b.height()*0.2),
+                b.centerX(), forward ? (int)(b.top + b.height()*0.2) : (int)(b.bottom - b.height()*0.2), 350);
+    }
+
+    public boolean tap(int x, int y) { return gesture(x, y, x, y, 80); }
+    public boolean longTap(int x, int y) { return gesture(x, y, x, y, 700); }
+
+    public boolean swipe(boolean down) {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int cx = dm.widthPixels / 2;
+        return swipeCoords(cx, (int)(dm.heightPixels * (down ? 0.75 : 0.30)),
+                cx, (int)(dm.heightPixels * (down ? 0.30 : 0.75)), 350);
+    }
+
+    /** 방향 스와이프: up/down/left/right (화면 비율 0~1 시작점 옵션) */
+    public boolean swipeDirection(String dir) {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int w = dm.widthPixels, h = dm.heightPixels;
+        if ("left".equals(dir))  return swipeCoords((int)(w*0.85), h/2, (int)(w*0.15), h/2, 300);
+        if ("right".equals(dir)) return swipeCoords((int)(w*0.15), h/2, (int)(w*0.85), h/2, 300);
+        if ("up".equals(dir))    return swipe(true);
+        return swipe(false);
+    }
+
+    public boolean swipeCoords(int x1, int y1, int x2, int y2, long ms) {
+        return gesture(x1, y1, x2, y2, ms);
+    }
+
+    private boolean gesture(int x1, int y1, int x2, int y2, long ms) {
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        if (x1 != x2 || y1 != y2) path.lineTo(x2, y2);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, ms)).build();
+        return dispatchGesture(g, null, null);
+    }
+
+    /** 입력칸에 글자 넣기 (기존 글자 교체) */
+    public synchronized boolean setText(String text) { return writeText(text, false); }
+    /** 입력칸에 글자 이어 붙이기 */
+    public synchronized boolean typeText(String text) { return writeText(text, true); }
+    public synchronized boolean clearText() { return writeText("", false); }
+
+    private boolean writeText(String text, boolean append) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo target = findEditable(root);
+        if (target == null) return false;
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        String value = text;
+        if (append && target.getText() != null) value = target.getText().toString() + text;
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+    }
+
+    private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isEditable() && node.isFocused()) return node;
+        AccessibilityNodeInfo fallback = node.isEditable() ? node : null;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findEditable(node.getChild(i));
+            if (found != null) {
+                if (found.isFocused()) return found;
+                if (fallback == null) fallback = found;
+            }
+        }
+        return fallback;
+    }
+
+    public boolean pressBack() { return performGlobalAction(GLOBAL_ACTION_BACK); }
+    public boolean pressHome() { return performGlobalAction(GLOBAL_ACTION_HOME); }
+    public boolean pressRecents() { return performGlobalAction(GLOBAL_ACTION_RECENTS); }
+    public boolean openNotifications() { return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); }
+    public boolean openQuickSettings() { return performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); }
+    public boolean lockScreen() {
+        return Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+    }
+}
