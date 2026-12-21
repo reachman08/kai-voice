@@ -35,6 +35,9 @@ public class PilotAccessibilityService extends AccessibilityService {
     private android.animation.ValueAnimator cursorAnimator;
     private volatile float cursorX = -1f;   // 화살표 끝(tip) 좌표
     private volatile float cursorY = -1f;
+    // 8.2: 우리가 보낸 탭/클릭이 "사용자 손터치"로 오인돼 유튜브
+    // 일시정지 유지를 풀지 않게, 자체 제스처 직후 이벤트를 무시한다.
+    private volatile long ownGestureUntil = 0;
     private final Runnable hideCursorRunnable = () -> {
         if (cursorView != null) {
             cursorView.animate().alpha(0f).setDuration(250)
@@ -57,6 +60,7 @@ public class PilotAccessibilityService extends AccessibilityService {
                     && event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED
                     && "com.google.android.youtube".equals(
                             String.valueOf(event.getPackageName()))
+                    && System.currentTimeMillis() > ownGestureUntil
                     && MainActivity.instance != null) {
                 MainActivity.instance.onYouTubeManualTouch();
             }
@@ -431,6 +435,7 @@ public class PilotAccessibilityService extends AccessibilityService {
 
     /** 7.8: 커서가 목표까지 움직인 뒤 클릭하고 파동을 보여준다. */
     public boolean tap(int x, int y) {
+        ownGestureUntil = System.currentTimeMillis() + 2500;
         long wait = moveCursorTo(x, y);
         if (wait > 0) {   // 메인 스레드: 도착 후 클릭 예약
             mainHandler.postDelayed(() -> {
@@ -446,6 +451,7 @@ public class PilotAccessibilityService extends AccessibilityService {
     }
 
     public boolean longTap(int x, int y) {
+        ownGestureUntil = System.currentTimeMillis() + 3000;
         long wait = moveCursorTo(x, y);
         if (wait > 0) {
             mainHandler.postDelayed(() -> {
@@ -684,6 +690,7 @@ public class PilotAccessibilityService extends AccessibilityService {
 
     /** 커서 도착 후 실제 클릭 (부모 클릭 가능 요소까지 올라가 본다). */
     private boolean doClickNode(AccessibilityNodeInfo node, int cx, int cy) {
+        ownGestureUntil = System.currentTimeMillis() + 2500;
         pulseCursor();
         AccessibilityNodeInfo cur = node;
         for (int i = 0; i < 5 && cur != null; i++) {
@@ -800,6 +807,117 @@ public class PilotAccessibilityService extends AccessibilityService {
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             collectLargeClickable(node.getChild(i), out, depth + 1, w, h);
+        }
+    }
+
+
+    /**
+     * 8.2: 지금 유튜브 화면이 쇼츠/전체화면인지, 중앙 탭 좌표는 어디인지.
+     * 반환: {종류(PauseSurface), 탭X, 탭Y, 오른쪽버튼종류수,
+     *        표면너비%, 표면높이%}
+     * 쇼츠/전체화면은 미디어 일시정지 키가 먹지 않아 중앙 탭이 필요하고,
+     * 일반 화면은 기존 미디어 키를 쓴다.
+     */
+    public synchronized int[] youtubePauseSurface() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int w = dm.widthPixels, h = dm.heightPixels;
+        int[] fallback = {PauseSurface.REGULAR, w / 2, (int) (h * 0.45f),
+                0, 0, 0};
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return fallback;
+            boolean youtube = "com.google.android.youtube".equals(
+                    String.valueOf(root.getPackageName()));
+            if (!youtube) return fallback;
+            // 특징 수집: 가장 큰 영상 표면, 오른쪽 세로 버튼, 쇼츠 표식
+            final Rect[] surface = {null};
+            final int[] railMask = {0};
+            final boolean[] shortsLabel = {false};
+            final boolean[] shortsResource = {false};
+            collectPauseFeatures(root, 0, w, h, surface, railMask,
+                    shortsLabel, shortsResource);
+            float surfW = surface[0] == null ? 0f
+                    : surface[0].width() / (float) w;
+            float surfH = surface[0] == null ? 0f
+                    : surface[0].height() / (float) h;
+            int rail = Integer.bitCount(railMask[0]);
+            int kind = PauseSurface.classify(true, w, h, surfW, surfH,
+                    rail, shortsLabel[0], shortsResource[0]);
+            int cx = surface[0] == null ? w / 2 : surface[0].centerX();
+            int cy = surface[0] == null ? (int) (h * 0.45f)
+                    : surface[0].centerY();
+            cx = PauseSurface.clampCenterX(cx, w);
+            cy = PauseSurface.clampCenterY(cy, h);
+            DiagLog.log("media", "일시정지 화면 판정 kind="
+                    + PauseSurface.kindName(kind) + " rail=" + rail
+                    + " surf=" + Math.round(surfW * 100) + "x"
+                    + Math.round(surfH * 100) + "% shortsLabel="
+                    + shortsLabel[0] + " shortsRes=" + shortsResource[0]
+                    + " tap=(" + cx + "," + cy + ")");
+            return new int[]{kind, cx, cy, rail,
+                    Math.round(surfW * 100), Math.round(surfH * 100)};
+        } catch (Exception e) {
+            DiagLog.log("media", "일시정지 화면 판정 실패: " + e.getMessage());
+            return fallback;
+        }
+    }
+
+    private void collectPauseFeatures(AccessibilityNodeInfo node, int depth,
+                                      int w, int h, Rect[] surface,
+                                      int[] railMask, boolean[] shortsLabel,
+                                      boolean[] shortsResource) {
+        if (node == null || depth > 40) return;
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        CharSequence cls = node.getClassName();
+        String className = cls == null ? "" : cls.toString();
+        String viewId = node.getViewIdResourceName() == null ? ""
+                : node.getViewIdResourceName().toLowerCase(java.util.Locale.ROOT);
+        String label = "";
+        if (node.getText() != null) label += node.getText().toString();
+        if (node.getContentDescription() != null) {
+            label += " " + node.getContentDescription().toString();
+        }
+        String lower = label.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("shorts") || label.contains("쇼츠")) {
+            shortsLabel[0] = true;
+        }
+        if (viewId.contains("shorts") || viewId.contains("reel")) {
+            shortsResource[0] = true;
+        }
+        // 영상 표면 후보: SurfaceView/TextureView 등, 또는 플레이어 리소스.
+        // 루트 컨테이너(FrameLayout 등)는 항상 전체 화면이라 제외한다.
+        boolean surfaceLike = className.contains("SurfaceView")
+                || className.contains("TextureView")
+                || className.contains("VideoView")
+                || className.contains("PlayerView")
+                || viewId.contains("player_surface")
+                || viewId.contains("video_surface")
+                || viewId.contains("surface_view");
+        if (surfaceLike && b.width() > 0 && b.height() > 0
+                && (surface[0] == null
+                    || (long) b.width() * b.height()
+                        > (long) surface[0].width() * surface[0].height())) {
+            surface[0] = new Rect(b);
+        }
+        // 쇼츠 오른쪽 세로 버튼 묶음 (좋아요/싫어요/댓글/공유)
+        if (b.centerX() > w * 0.78f && b.centerY() > h * 0.30f
+                && b.centerY() < h * 0.93f) {
+            if (label.contains("싫어요") || lower.contains("dislike")) {
+                railMask[0] |= 2;
+            } else if (label.contains("좋아요") || lower.contains("like")) {
+                railMask[0] |= 1;
+            }
+            if (label.contains("댓글") || lower.contains("comment")) {
+                railMask[0] |= 4;
+            }
+            if (label.contains("공유") || lower.contains("share")) {
+                railMask[0] |= 8;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectPauseFeatures(node.getChild(i), depth + 1, w, h,
+                    surface, railMask, shortsLabel, shortsResource);
         }
     }
 

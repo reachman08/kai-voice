@@ -235,6 +235,14 @@ public class MainActivity extends Activity {
     private volatile boolean youtubeHoldAnnounced = false;
     private volatile long youtubeHoldStartedAt = 0;
     private volatile boolean suppressYouTubeHomeOnce = false;   // 6.9 재귀 방지
+    // 8.2: 일시정지는 재생 상태 확인 후 한 번만. 쇼츠/전체화면은 중앙
+    // 탭, 일반 화면은 미디어 키. 자동 유지 루프가 같은 재생 구간에서
+    // 키를 반복 전송하던 문제(8.1 로그 77번 반복)를 막는 상태다.
+    private final AtomicBoolean pauseInFlight = new AtomicBoolean(false);
+    private volatile boolean pauseEpisodeAttempted = false;
+    private volatile boolean pauseLastVerifiedPaused = false;
+    private volatile boolean pauseFailLogged = false;
+    private volatile long pauseLastActionAt = 0;
     private volatile String currentGoal = "";
 
     /** 음성 명령 실행 증거. 증거가 없으면 전사돼도 실행하지 않는다. */
@@ -1784,6 +1792,119 @@ public class MainActivity extends Activity {
                 && System.currentTimeMillis() < youtubeHoldUntil;
     }
 
+    /** 8.2: 일시정지 결과 콜백 (paused=멈춤 확인, already=이미 멈춤) */
+    private interface PauseCallback {
+        void done(boolean paused, boolean alreadyPaused);
+    }
+
+    /**
+     * 8.2: 일시정지를 한 곳에서, 상태 확인 후 딱 한 번만 실행한다.
+     *
+     * 쇼츠/전체화면에서는 미디어 일시정지 키가 먹지 않아 유지 루프가
+     * 키를 77번 반복 전송해도 계속 재생됐다. 그래서 화면 종류를 판정해
+     * 쇼츠/전체화면은 화면 중앙을 한 번 탭하고, 일반 영상/음악은 기존
+     * 미디어 키를 한 번 보낸다. 어느 쪽이든 먼저 재생 중인지 확인하고
+     * (멈춰 있을 때 중앙 탭하면 오히려 재생된다), 실행 뒤 멈췄는지
+     * 확인한다. 실패해도 같은 재생 구간에서 자동 반복하지 않는다.
+     * 명시 지시는 그때 상태를 다시 확인하고 한 번 시도할 수 있다.
+     */
+    private void requestPauseOnce(String reason, boolean explicit,
+                                  PauseCallback cb) {
+        requestPauseOnce(reason, explicit, cb, 0);
+    }
+
+    private void requestPauseOnce(String reason, boolean explicit,
+                                  PauseCallback cb, int retryCount) {
+        if (!otherMediaPlayingRaw()) {
+            // 이미 멈춰 있음: 중앙 탭/키를 보내면 토글될 수 있어 아무것도 안 한다.
+            pauseEpisodeAttempted = false;
+            pauseLastVerifiedPaused = true;
+            pauseFailLogged = false;
+            DiagLog.log("media", "일시정지 안 함 reason=" + reason
+                    + " 이미 멈춰 있음");
+            if (cb != null) cb.done(true, true);
+            return;
+        }
+        if (pauseInFlight.get()) {
+            DiagLog.log("media", "일시정지 겹침 방지 reason=" + reason
+                    + " explicit=" + explicit);
+            if (explicit && retryCount < 3 && cb != null) {
+                // 진행 중인 시도가 끝난 뒤 상태를 보고, 그래도 재생
+                // 중이면 명시 지시로서 한 번만 다시 시도한다. 확인이
+                // 길어져도 콜백이 사라지지 않게 몇 번까지 기다린다.
+                ui.postDelayed(() -> requestPauseOnce(
+                        reason + ":afterInFlight", true, cb,
+                        retryCount + 1), 1300);
+            } else if (cb != null && !explicit) {
+                cb.done(false, false);
+            }
+            return;
+        }
+        if (!PauseSurface.shouldAttempt(explicit, true, false,
+                pauseEpisodeAttempted, pauseLastVerifiedPaused)) {
+            if (!pauseFailLogged) {
+                pauseFailLogged = true;
+                DiagLog.log("media", "일시정지 자동 반복 안 함 reason="
+                        + reason + " (같은 재생 구간에서 이미 시도함)");
+            }
+            if (cb != null) cb.done(false, false);
+            return;
+        }
+        if (!pauseInFlight.compareAndSet(false, true)) {
+            if (cb != null) cb.done(false, false);
+            return;
+        }
+        pauseEpisodeAttempted = true;
+        pauseLastVerifiedPaused = false;
+        pauseFailLogged = false;
+        pauseLastActionAt = System.currentTimeMillis();
+        new Thread(() -> {
+            boolean paused = false;
+            try {
+                PilotAccessibilityService svc =
+                        PilotAccessibilityService.instance;
+                int kind = PauseSurface.REGULAR;
+                int tapX = -1, tapY = -1;
+                if (svc != null && youtubeForeground()) {
+                    int[] surf = svc.youtubePauseSurface();
+                    kind = surf[0]; tapX = surf[1]; tapY = surf[2];
+                }
+                if (PauseSurface.tapToPause(kind) && svc != null) {
+                    boolean ok = svc.tap(tapX, tapY);
+                    DiagLog.log("media", "일시정지 중앙 탭 1회 reason="
+                            + reason + " kind="
+                            + PauseSurface.kindName(kind) + " ok=" + ok
+                            + " x=" + tapX + " y=" + tapY);
+                } else {
+                    MediaControl.send(this, MediaControl.PAUSE);
+                    DiagLog.log("media", "일시정지 미디어 키 1회 reason="
+                            + reason + " kind="
+                            + PauseSurface.kindName(kind));
+                }
+                // 상태 확인: 오디오 구성이 늦게 정리될 수 있어 두 번 본다.
+                Thread.sleep(900);
+                paused = !otherMediaPlayingRaw();
+                if (!paused) {
+                    Thread.sleep(700);
+                    paused = !otherMediaPlayingRaw();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                DiagLog.log("media", "일시정지 예외 reason=" + reason
+                        + " " + e.getMessage());
+            }
+            pauseLastVerifiedPaused = paused;
+            pauseInFlight.set(false);
+            DiagLog.log("media", "일시정지 확인 reason=" + reason
+                    + " paused=" + paused);
+            if (cb != null) {
+                final boolean result = paused;
+                ui.post(() -> cb.done(result, false));
+            }
+        }).start();
+    }
+
     /**
      * 6.8: 유튜브 자동재생 방지. 일정 기간 0.7초마다 확인해 재생이
      * 시작되면 일시정지 키를 보낸다. 사용자가 재생을 지시하면 해제된다.
@@ -1821,11 +1942,24 @@ public class MainActivity extends Activity {
             return;
         }
         if (otherMediaPlayingRaw()) {
-            MediaControl.send(this, MediaControl.PAUSE);
-            // 6.9: 자동재생을 눌러 멈출 때마다 유지를 연장한다.
-            // 유지가 만료돼 영상이 다시 재생되는 일을 막는다.
-            youtubeHoldUntil = System.currentTimeMillis() + 120000;
-            DiagLog.log("media", "유튜브 자동재생 눌러서 일시정지 reason=" + reason);
+            // 8.2: 같은 재생 구간에서는 한 번만 시도한다. 예전에는
+            // 0.7초마다 일시정지 키를 반복 전송해 쇼츠에서 77번까지
+            // 쌓였다. 쇼츠/전체화면은 중앙 탭, 일반은 미디어 키 1회.
+            boolean willAttempt = PauseSurface.shouldAttempt(false, true,
+                    pauseInFlight.get(), pauseEpisodeAttempted,
+                    pauseLastVerifiedPaused);
+            if (willAttempt) {
+                // 자동재생을 멈추려 시도할 때만 유지를 연장한다.
+                youtubeHoldUntil = System.currentTimeMillis() + 120000;
+                DiagLog.log("media", "유튜브 자동재생 일시정지 시도 reason="
+                        + reason);
+                requestPauseOnce("hold:" + reason, false, null);
+            }
+        } else if (!pauseInFlight.get()) {
+            // 멈춤이 확인되면 다음 자동재생 구간에서 다시 한 번 시도할 수 있다.
+            pauseEpisodeAttempted = false;
+            pauseLastVerifiedPaused = true;
+            pauseFailLogged = false;
         }
         // 이미 멈춰 있던 경우에도, 유튜브가 떠 있고 소리가 없으면
         // 일시정지 상태로 열었다고 한 번 알려준다.
@@ -1883,7 +2017,8 @@ public class MainActivity extends Activity {
         } else {
             mediaSuppressAutoResume = true;
         }
-        MediaControl.send(this, MediaControl.PAUSE);
+        // 8.2: 쇼츠/전체화면은 중앙 탭, 일반은 미디어 키로 한 번만.
+        requestPauseOnce("speechOnset", false, null);
         mediaPausedForListen.set(true);
         mediaListenPausedAt = System.currentTimeMillis();
         mediaListenPauseReason = reason;
@@ -3395,7 +3530,6 @@ public class MainActivity extends Activity {
         showHeardBubbleOnce(heard);
         saveHistory(heard);
         mediaSuppressAutoResume = true;
-        MediaControl.send(this, MediaControl.PAUSE);
         if (youtubeForeground() || isYouTubeGoal(heard)
                 || isYouTubeGoal(currentGoal)) {
             startYouTubePausedHold("priorityPause", 120000, false);
@@ -3403,9 +3537,17 @@ public class MainActivity extends Activity {
         finishListenMedia(reason);
         DiagLog.log("media", "일시정지 최우선 실행 reason=" + reason
                 + " heard=" + heard);
-        appendLog("⏸ 일시정지했어요.");
-        setStatus("일시정지했어요.");
-        addBubble("일시정지했어요.", false);
+        // 8.2: 상태 확인 후 한 번만 (쇼츠/전체화면 중앙 탭, 일반 키).
+        // 완료 말풍선은 멈춤이 확인된 뒤에만 보여준다.
+        requestPauseOnce("priorityPause:" + reason, true,
+                (paused, already) -> {
+                    String msg = paused ? "일시정지했어요."
+                            : "일시정지를 시도했지만 아직 재생 중이에요. "
+                              + "다시 말씀해 주세요.";
+                    appendLog((paused ? "⏸ " : "❌ ") + msg);
+                    setStatus(msg);
+                    addBubble(msg, false);
+                });
         if (voiceMode.get() && !listeningHalted()) restartListening(1200);
     }
 
@@ -4085,17 +4227,31 @@ public class MainActivity extends Activity {
         silentFails = 0;
         voiceGatePassed.set(false);
         mediaSuppressAutoResume = true;
+        if (close) {
+            // 8.2: 쇼츠에서는 키가 안 먹으므로, 상태 확인 후 한 번
+            // 멈추고(중앙 탭/키) 확인이 끝난 뒤 홈으로 나간다. 먼저
+            // 홈으로 나가면 중앙 탭이 홈 화면에 떨어질 수 있다.
+            clearYouTubePausedHold("closeAppGoal");
+            requestPauseOnce("closeAppGoal", true, (paused, already) -> {
+                boolean ok = svc != null && svc.pressHome();
+                String msg = ok ? "앱을 닫고 홈으로 나갔어요."
+                        : "앱을 닫지 못했어요. 화면 조작(접근성)을 확인해 주세요.";
+                DiagLog.log("control", "앱 닫기 로컬 실행 ok=" + ok
+                        + " paused=" + paused + " goal=" + goal);
+                appendLog((ok ? "✅ " : "❌ ") + msg);
+                setStatus(msg);
+                addBubble(msg, false);
+                finishListenMedia("closeAppGoal");
+                speak(msg);
+                if (voiceMode.get() && !listeningHalted()) {
+                    restartListening(900);
+                }
+            });
+            return true;
+        }
         String msg;
         boolean ok;
-        if (close) {
-            // 유튜브/앱 닫기 = 재생 멈추고 홈으로 나가기.
-            MediaControl.send(this, MediaControl.PAUSE);
-            clearYouTubePausedHold("closeAppGoal");
-            ok = svc != null && svc.pressHome();
-            msg = ok ? "앱을 닫고 홈으로 나갔어요."
-                    : "앱을 닫지 못했어요. 화면 조작(접근성)을 확인해 주세요.";
-            DiagLog.log("control", "앱 닫기 로컬 실행 ok=" + ok + " goal=" + goal);
-        } else {
+        {
             ok = svc != null && svc.pressBack();
             msg = ok ? "뒤로 갔어요."
                     : "뒤로 가지 못했어요. 화면 조작(접근성)을 확인해 주세요.";
@@ -4368,6 +4524,28 @@ public class MainActivity extends Activity {
                 || cmd == MediaControl.PREV) {
             clearYouTubePausedHold("mediaCommand" + cmd);
         }
+        if (cmd == MediaControl.PAUSE) {
+            // 8.2: 명시 일시정지도 상태 확인 후 한 번만, 결과 확인 뒤 알림.
+            mediaSuppressAutoResume = true;
+            if (youtubeForeground() || isYouTubeGoal(goal)) {
+                startYouTubePausedHold("mediaPause", 120000, false);
+            }
+            finishListenMedia("mediaCommandSent");
+            DiagLog.log("media", "로컬 미디어 실행 cmd=" + cmd
+                    + " goal=" + goal);
+            requestPauseOnce("mediaCommand", true, (paused, already) -> {
+                String msg = paused ? "일시정지했어요."
+                        : "일시정지를 시도했지만 아직 재생 중이에요. "
+                          + "다시 말씀해 주세요.";
+                appendLog((paused ? "🎵 " : "❌ ") + msg);
+                setStatus(msg);
+                addBubble(msg, false);
+                speak(msg);
+            });
+            silentFails = 0;
+            restartListening(1500);
+            return;
+        }
         String msg;
         boolean youtubePlay = cmd == MediaControl.PLAY
                 && (goal.contains("유튜브")
@@ -4387,14 +4565,6 @@ public class MainActivity extends Activity {
                     msg = "유튜브를 열고 재생할게요.";
                 } else { MediaControl.send(this, cmd); msg = "재생할게요."; }
                 break;
-            case MediaControl.PAUSE:
-                // 명시적 일시정지 뒤에는 자동 재개하지 않는다.
-                mediaSuppressAutoResume = true;
-                MediaControl.send(this, cmd);
-                if (youtubeForeground() || isYouTubeGoal(goal)) {
-                    startYouTubePausedHold("mediaPause", 120000, false);
-                }
-                msg = "일시정지했어요."; break;
             case MediaControl.NEXT:
                 mediaSuppressAutoResume = mediaPausedForListen.get();
                 MediaControl.send(this, cmd); msg = "다음 곡/영상으로 넘겼어요."; break;
@@ -5090,7 +5260,8 @@ public class MainActivity extends Activity {
                         + " x=" + hx + " y=" + hy + " goal=" + goal);
             }
             if (ok) {
-                MediaControl.send(this, MediaControl.PAUSE);
+                // 8.2: 홈으로 온 뒤에도 상태 확인 후 한 번만 멈춘다.
+                requestPauseOnce("youTubeHomeGoal", false, null);
                 String msg = "유튜브 홈 화면으로 갔어요. 영상은 일시정지 상태예요.";
                 appendLog("🏠 " + msg);
                 setStatus(msg);
@@ -5565,10 +5736,11 @@ public class MainActivity extends Activity {
                 MediaControl.send(this, MediaControl.PLAY); return true;
             case "media_pause":
                 mediaSuppressAutoResume = true;
-                MediaControl.send(this, MediaControl.PAUSE);
                 if (youtubeForeground() || isYouTubeGoal(currentGoal)) {
                     startYouTubePausedHold("agentMediaPause", 120000, false);
                 }
+                // 8.2: 상태 확인 후 한 번만 (쇼츠 중앙 탭/일반 키).
+                requestPauseOnce("agentMediaPause", true, null);
                 return true;
             case "media_next":
                 if (!hasMediaInstruction(currentGoal, "media_next")) {

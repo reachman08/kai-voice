@@ -120,3 +120,21 @@ plainly what is unverified — do not send silently.
       app-install context), 유투브->유튜브, 일시 정지->일시정지 etc.,
       applied after transcription and at candidate cleanup; search
       terms/proper nouns are not rewritten.
+
+## 8.2 additions (from 8.1 log, 2026-12-22 01:31-01:32 JST)
+- [ ] Shorts/fullscreen: pause uses one centre tap after confirming
+      playback is playing; media pause key is not sent repeatedly
+      (8.1 log: hold loop repeated the key 77 times, still playing).
+- [ ] Already paused: no tap and no key (centre tap would toggle play).
+- [ ] Regular video/music: existing media key, sent once, then playback
+      state verified; completion bubble only after paused is confirmed,
+      failure bubble if still playing.
+- [ ] Paused-hold loop attempts at most once per playback episode;
+      after a verified stop, a later autoplay episode may attempt once
+      again. No 0.7s repeated key sends.
+- [ ] Explicit "일시정지" during Shorts playback pauses; saying it
+      again while paused does not resume playback.
+- [ ] Own centre tap is not mistaken for manual touch that clears the
+      paused-hold.
+- [ ] Close app from Shorts pauses once (centre tap) before going Home,
+      so the tap cannot land on the home screen.
