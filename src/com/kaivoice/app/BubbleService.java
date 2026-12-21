@@ -24,7 +24,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * 다른 앱 위에 뜨는 작은 팝업 + 말풍선 (4.2, 디자인 5.0).
+ * 다른 앱 위에 뜨는 작은 팝업 + 말풍선 (4.2, 디자인 5.0, 5.1 아이보리·얇은 말풍선).
  *
  * - 팝업: 살짝 직사각형(가로가 조금 더 긴 둥근 사각형) 유리 질감으로
  *   다른 앱 위에 항상 떠 있다. 뒤가 블러처럼 비치는 반투명 배경에
@@ -69,8 +69,8 @@ public class BubbleService extends Service {
     private final Runnable hideBubbleRunnable = this::hideBubbleOnly;
 
     // 다이나믹 아일랜드 크기 (4.7, 5.0에서 얇게): 작게 시작해 내용만큼 커진다
-    private static final int ISLAND_SMALL_W = 104;   // dp, 카메라 아래 작은 알약
-    private static final int ISLAND_SMALL_H = 28;    // dp, 얇고 세련되게
+    private static final int ISLAND_SMALL_W = 96;    // dp, 카메라 아래 작은 알약 (5.1 더 얇게)
+    private static final int ISLAND_SMALL_H = 24;    // dp, 얇고 세련되게
 
     public static boolean canShow(Context ctx) {
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx);
@@ -344,34 +344,34 @@ public class BubbleService extends Service {
                         Color.argb(238, 18, 16, 44)});
         bg.setShape(GradientDrawable.RECTANGLE);
         // 얇은 알약: 모서리 반경을 높이의 절반으로 (길어져도 최대 20dp)
-        bg.setCornerRadius(Math.min(heightPx / 2f, dp(20)));
-        // 헤어라인 테두리로 얇고 세련되게 (5.0)
-        bg.setStroke(Math.max(1, Math.round(dp(1) * 0.6f)),
-                Color.argb(55, 255, 255, 255));
+        bg.setCornerRadius(Math.min(heightPx / 2f, dp(16)));
+        // 헤어라인 테두리로 얇고 세련되게 (5.1)
+        bg.setStroke(Math.max(1, Math.round(dp(1) * 0.4f)),
+                Color.argb(45, 255, 255, 255));
         return bg;
     }
 
-    /** 반투명 유리 배경 (5.0): 뒤가 비치는 블러 느낌 + 글로우 */
+    /** 아이보리 블러 유리 배경 (5.1): 뒤가 비치는 아이보리 반투명 + 은은한 글로우 */
     private android.graphics.drawable.LayerDrawable glassBackground(int radiusPx) {
         GradientDrawable base = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.argb(198, 24, 32, 86),
-                        Color.argb(178, 49, 46, 129),
-                        Color.argb(190, 30, 58, 168)});
+                new int[]{Color.argb(226, 255, 255, 240),
+                        Color.argb(208, 250, 243, 224),
+                        Color.argb(220, 245, 238, 220)});
         base.setShape(GradientDrawable.RECTANGLE);
         base.setCornerRadius(radiusPx);
-        base.setStroke(Math.max(1, Math.round(dp(1) * 0.8f)),
-                Color.argb(165, 255, 255, 255));
+        base.setStroke(Math.max(1, Math.round(dp(1) * 0.6f)),
+                Color.argb(120, 180, 165, 140));
         // 위쪽 유리 하이라이트 (빛이 비치는 느낌)
         GradientDrawable sheen = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.argb(64, 255, 255, 255), Color.TRANSPARENT});
+                new int[]{Color.argb(96, 255, 255, 255), Color.TRANSPARENT});
         sheen.setShape(GradientDrawable.RECTANGLE);
         sheen.setCornerRadius(radiusPx);
         // 아래쪽 보라 글로우
         GradientDrawable glow = new GradientDrawable(
                 GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{Color.argb(70, 168, 85, 247), Color.TRANSPARENT});
+                new int[]{Color.argb(36, 196, 181, 253), Color.TRANSPARENT});
         glow.setShape(GradientDrawable.RECTANGLE);
         glow.setCornerRadius(radiusPx);
         return new android.graphics.drawable.LayerDrawable(
@@ -394,7 +394,7 @@ public class BubbleService extends Service {
                     island = new LinearLayout(this);
                     island.setOrientation(LinearLayout.HORIZONTAL);
                     island.setGravity(Gravity.CENTER_VERTICAL);
-                    island.setPadding(dp(10), dp(6), dp(12), dp(6));
+                    island.setPadding(dp(8), dp(4), dp(10), dp(4));
                     island.setElevation(dp(8));
                     island.setClipToOutline(true);
                     island.setOnClickListener(v -> {
@@ -408,16 +408,16 @@ public class BubbleService extends Service {
                     islandAvatar = new KaiAvatarView(this);
                     islandAvatar.setAnimate(!mine);
                     island.addView(islandAvatar,
-                            new LinearLayout.LayoutParams(dp(30), dp(26)));
+                            new LinearLayout.LayoutParams(dp(26), dp(22)));
 
                     islandEq = new EqualizerView(this);
                     LinearLayout.LayoutParams eqLp =
-                            new LinearLayout.LayoutParams(dp(28), dp(20));
-                    eqLp.setMargins(dp(7), 0, dp(7), 0);
+                            new LinearLayout.LayoutParams(dp(24), dp(16));
+                    eqLp.setMargins(dp(5), 0, dp(5), 0);
                     island.addView(islandEq, eqLp);
 
                     islandText = new TextView(this);
-                    islandText.setTextSize(14.5f);
+                    islandText.setTextSize(13.5f);
                     islandText.setLineSpacing(0, 1.08f);
                     island.addView(islandText, new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -441,7 +441,7 @@ public class BubbleService extends Service {
                 islandText.setTextColor(mine
                         ? Color.parseColor("#BFDBFE") : Color.WHITE);
                 // 아이콘+이퀄라이저+여백을 뺀 만큼만 텍스트 폭 허용 (길면 아래로 늘어남)
-                islandText.setMaxWidth(maxW - dp(30 + 28 + 14 + 22));
+                islandText.setMaxWidth(maxW - dp(26 + 24 + 10 + 18));
 
                 // 목표 크기 측정
                 island.measure(
@@ -541,7 +541,7 @@ public class BubbleService extends Service {
 
                 SpeechBubbleTextView b = new SpeechBubbleTextView(this);
                 b.setText(text);
-                b.setTextSize(15);
+                b.setTextSize(14);
                 b.setMaxWidth(dp(262));
                 b.setTextColor(mine ? Color.WHITE : Color.parseColor("#111827"));
                 b.setBubbleStyle(!mine,
@@ -554,7 +554,7 @@ public class BubbleService extends Service {
                     avatar.setAnimate(true);   // 대답하는 동안 막대가 움직임
                     avatar.setElevation(dp(6));
                     LinearLayout.LayoutParams avLp =
-                            new LinearLayout.LayoutParams(dp(40), dp(36));
+                            new LinearLayout.LayoutParams(dp(34), dp(30));
                     avLp.setMargins(0, dp(2), dp(4), 0);
                     bubble.addView(avatar, avLp);
                     bubble.addView(b);
