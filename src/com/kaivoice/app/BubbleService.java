@@ -24,14 +24,16 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * 다른 앱 위에 뜨는 작은 동그라미 팝업 + 말풍선 (4.2, 디자인 4.6).
+ * 다른 앱 위에 뜨는 작은 팝업 + 말풍선 (4.2, 디자인 5.0).
  *
- * - 동그라미: 영상 속 작은 원형 버튼처럼 다른 앱 위에 항상 떠 있다.
+ * - 팝업: 살짝 직사각형(가로가 조금 더 긴 둥근 사각형) 유리 질감으로
+ *   다른 앱 위에 항상 떠 있다. 뒤가 블러처럼 비치는 반투명 배경에
+ *   블록 세그먼트 이퀄라이저(파랑->보라, 반사 포함)가 선명하게 보인다 (5.0).
  *   탭하면 KaiVoice가 열리며 듣기 시작, 드래그로 이동, 길게 누르면 숨김.
- *   안에는 이퀄라이저 막대가 있어, 음성 지시 중에는 목소리 크기에 반응해
- *   오르락내리락하고, 대기 중에는 잔잔하게 멈춰 있다 (4.6).
- * - ✕ 종료 버튼 (4.5): 동그라미 오른쪽 위에 붙어 있고, 누르면 듣기를 멈추고
- *   팝업이 사라진다. 드래그하면 동그라미와 함께 이동한다.
+ *   음성 지시 중에는 목소리 크기에 반응해 오르락내리락하고,
+ *   대기 중에는 잔잔하게 멈춰 있다.
+ * - ✕ 종료 버튼 (4.5): 팝업 오른쪽 위에 붙어 있고, 누르면 듣기를 멈추고
+ *   팝업이 사라진다. 드래그하면 팝업과 함께 이동한다.
  * - 말풍선: KaiVoice의 대답을 음성이 아니라 말풍선으로 보여준다.
  *   기본은 다이나믹 아일랜드 스타일 (4.7): 화면 상단 중앙, 전면 카메라
  *   (펀치홀) 아래에서 검은 알약(pill)이 부드럽게 커지며 아이콘+이퀄라이저+
@@ -56,9 +58,9 @@ public class BubbleService extends Service {
     private KaiAvatarView islandAvatar;
     private WindowManager.LayoutParams islandLp;
     private ValueAnimator islandAnimator;
-    private FrameLayout circleBox;   // 동그라미 + ✕ 버튼을 함께 담는 상자
+    private FrameLayout circleBox;   // 팝업 + ✕ 버튼을 함께 담는 상자
     private FrameLayout circle;
-    private EqualizerView circleEq;  // 동그라미 안 이퀄라이저 (4.6)
+    private EqualizerView circleEq;  // 팝업 안 이퀄라이저 (5.0)
     private static volatile BubbleService instance;
     private static volatile int eqState = EqualizerView.IDLE;
     private static volatile float eqLevel = 0f;
@@ -66,9 +68,9 @@ public class BubbleService extends Service {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable hideBubbleRunnable = this::hideBubbleOnly;
 
-    // 다이나믹 아일랜드 크기 (4.7): 작게 시작해 내용만큼 커진다
-    private static final int ISLAND_SMALL_W = 124;   // dp, 카메라 아래 작은 알약
-    private static final int ISLAND_SMALL_H = 38;    // dp
+    // 다이나믹 아일랜드 크기 (4.7, 5.0에서 얇게): 작게 시작해 내용만큼 커진다
+    private static final int ISLAND_SMALL_W = 104;   // dp, 카메라 아래 작은 알약
+    private static final int ISLAND_SMALL_H = 28;    // dp, 얇고 세련되게
 
     public static boolean canShow(Context ctx) {
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx);
@@ -84,7 +86,7 @@ public class BubbleService extends Service {
         try { ctx.startService(i); } catch (Exception ignored) { }
     }
 
-    /** 작은 동그라미 팝업 표시 (다른 앱 위에 항상) */
+    /** 작은 팝업 표시 (다른 앱 위에 항상) */
     public static void showCircle(Context ctx) {
         if (!canShow(ctx)) return;
         Intent i = new Intent(ctx, BubbleService.class);
@@ -92,7 +94,7 @@ public class BubbleService extends Service {
         try { ctx.startService(i); } catch (Exception ignored) { }
     }
 
-    /** 동그라미 숨김 (앱 화면에 들어왔거나 설정에서 껐을 때) */
+    /** 팝업 숨김 (앱 화면에 들어왔거나 설정에서 껐을 때) */
     public static void hideCircle(Context ctx) {
         Intent i = new Intent(ctx, BubbleService.class);
         i.setAction(ACTION_HIDE_CIRCLE);
@@ -101,8 +103,8 @@ public class BubbleService extends Service {
 
     /**
      * 이퀄라이저 상태/음량 전달 (4.6). MainActivity가 듣기/대답/실행 상태와
-     * 실제 목소리 크기(onRmsChanged)를 알려주면 동그라미 막대가 움직인다.
-     * 서비스가 아직 없어도 마지막 상태를 기억해 동그라미가 뜰 때 적용한다.
+     * 실제 목소리 크기(onRmsChanged)를 알려주면 팝업 막대가 움직인다.
+     * 서비스가 아직 없어도 마지막 상태를 기억해 팝업이 뜰 때 적용한다.
      */
     public static void updateEqualizer(int state, float level) {
         eqState = state;
@@ -165,38 +167,33 @@ public class BubbleService extends Service {
                 PixelFormat.TRANSLUCENT);
     }
 
-    // ---------- 작은 동그라미 팝업 ----------
+    // ---------- 작은 팝업 (살짝 직사각형 유리) ----------
 
     private void showCircleView() {
         ui.post(() -> {
             try {
                 if (circleBox != null) return;   // 이미 떠 있음
 
-                // 동그라미(60dp) + 오른쪽 위 ✕ 버튼(28dp)을 담는 76dp 상자.
-                // ✕는 실수로 눌리지 않게 동그라미와 살짝 겹쳐 바깥쪽에 둔다.
-                // 동그라미는 네이비->인디고->블루 대각 그라데이션에
-                // 흰 이퀄라이저 막대 (4.6, 앱 아이콘과 같은 디자인).
+                // 팝업(72x58dp, 살짝 직사각형) + 오른쪽 위 ✕ 버튼(26dp)을
+                // 담는 88x74dp 상자. ✕는 실수로 눌리지 않게 살짝 겹쳐 둔다.
+                // 배경은 1번 디자인처럼 뒤가 비치는 반투명 유리 질감:
+                // 오버레이에서는 진짜 블러가 어려워 반투명 그라데이션과
+                // 빛 번짐(글로우)으로 최대한 비슷하게 만든다 (5.0).
                 circleBox = new FrameLayout(this);
                 circle = new FrameLayout(this);
-                GradientDrawable bg = new GradientDrawable(
-                        GradientDrawable.Orientation.TL_BR,
-                        new int[]{Color.parseColor("#0A0F2E"),
-                                Color.parseColor("#312E81"),
-                                Color.parseColor("#2563EB")});
-                bg.setShape(GradientDrawable.OVAL);
-                bg.setStroke(Math.max(1, dp(1)), Color.argb(140, 255, 255, 255));
-                circle.setBackground(bg);
+                circle.setBackground(glassBackground(dp(18)));
                 circle.setElevation(dp(8));
+                circle.setClipToOutline(true);
                 circle.setContentDescription("KaiVoice");
                 circleEq = new EqualizerView(this);
                 circleEq.setState(eqState);
                 circleEq.setLevel(eqLevel);
                 FrameLayout.LayoutParams eqParams =
-                        new FrameLayout.LayoutParams(dp(34), dp(30));
+                        new FrameLayout.LayoutParams(dp(54), dp(42));
                 eqParams.gravity = Gravity.CENTER;
                 circle.addView(circleEq, eqParams);
                 FrameLayout.LayoutParams circleParams =
-                        new FrameLayout.LayoutParams(dp(60), dp(60));
+                        new FrameLayout.LayoutParams(dp(72), dp(58));
                 circleParams.gravity = Gravity.BOTTOM | Gravity.START;
                 circleBox.addView(circle, circleParams);
 
@@ -213,7 +210,7 @@ public class BubbleService extends Service {
                 closeBtn.setElevation(dp(8));
                 closeBtn.setContentDescription("KaiVoice 종료");
                 FrameLayout.LayoutParams closeParams =
-                        new FrameLayout.LayoutParams(dp(28), dp(28));
+                        new FrameLayout.LayoutParams(dp(26), dp(26));
                 closeParams.gravity = Gravity.TOP | Gravity.END;
                 circleBox.addView(closeBtn, closeParams);
                 closeBtn.setOnClickListener(v -> {
@@ -229,17 +226,17 @@ public class BubbleService extends Service {
                     stopIfIdle();
                 });
 
-                circleLp = overlayParams(dp(76), dp(76));
+                circleLp = overlayParams(dp(88), dp(74));
                 circleLp.gravity = Gravity.TOP | Gravity.START;
                 // 마지막 위치 기억 (없으면 오른쪽 중간쯤)
                 android.content.SharedPreferences prefs =
                         getSharedPreferences("kaivoice", MODE_PRIVATE);
                 int screenW = getResources().getDisplayMetrics().widthPixels;
                 int screenH = getResources().getDisplayMetrics().heightPixels;
-                circleLp.x = prefs.getInt("circle_x", screenW - dp(92));
+                circleLp.x = prefs.getInt("circle_x", screenW - dp(104));
                 circleLp.y = prefs.getInt("circle_y", screenH / 3);
 
-                // 드래그/탭/길게 누르기는 동그라미에서 받는다 (✕와 함께 이동)
+                // 드래그/탭/길게 누르기는 팝업에서 받는다 (✕와 함께 이동)
                 circle.setOnTouchListener(new View.OnTouchListener() {
                     private int startX, startY;
                     private float touchX, touchY;
@@ -279,7 +276,7 @@ public class BubbleService extends Service {
                                 } else if (held >= 600) {
                                     // 길게 누르면 숨김
                                     Toast.makeText(BubbleService.this,
-                                            "동그라미를 숨겼어요. KaiVoice 앱을 열면 다시 나와요.",
+                                            "팝업을 숨겼어요. KaiVoice 앱을 열면 다시 나와요.",
                                             Toast.LENGTH_SHORT).show();
                                     hideCircleView();
                                     stopIfIdle();
@@ -340,13 +337,45 @@ public class BubbleService extends Service {
     }
 
     private GradientDrawable islandBackground(int heightPx) {
-        GradientDrawable bg = new GradientDrawable();
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.argb(238, 10, 12, 28),
+                        Color.argb(232, 8, 8, 18),
+                        Color.argb(238, 18, 16, 44)});
         bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setColor(Color.parseColor("#050508"));
-        // 알약: 모서리 반경을 높이의 절반으로 (길어지면 최대 30dp까지만 둥글게)
-        bg.setCornerRadius(Math.min(heightPx / 2f, dp(30)));
-        bg.setStroke(Math.max(1, dp(1)), Color.argb(70, 255, 255, 255));
+        // 얇은 알약: 모서리 반경을 높이의 절반으로 (길어져도 최대 20dp)
+        bg.setCornerRadius(Math.min(heightPx / 2f, dp(20)));
+        // 헤어라인 테두리로 얇고 세련되게 (5.0)
+        bg.setStroke(Math.max(1, Math.round(dp(1) * 0.6f)),
+                Color.argb(55, 255, 255, 255));
         return bg;
+    }
+
+    /** 반투명 유리 배경 (5.0): 뒤가 비치는 블러 느낌 + 글로우 */
+    private android.graphics.drawable.LayerDrawable glassBackground(int radiusPx) {
+        GradientDrawable base = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.argb(198, 24, 32, 86),
+                        Color.argb(178, 49, 46, 129),
+                        Color.argb(190, 30, 58, 168)});
+        base.setShape(GradientDrawable.RECTANGLE);
+        base.setCornerRadius(radiusPx);
+        base.setStroke(Math.max(1, Math.round(dp(1) * 0.8f)),
+                Color.argb(165, 255, 255, 255));
+        // 위쪽 유리 하이라이트 (빛이 비치는 느낌)
+        GradientDrawable sheen = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.argb(64, 255, 255, 255), Color.TRANSPARENT});
+        sheen.setShape(GradientDrawable.RECTANGLE);
+        sheen.setCornerRadius(radiusPx);
+        // 아래쪽 보라 글로우
+        GradientDrawable glow = new GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{Color.argb(70, 168, 85, 247), Color.TRANSPARENT});
+        glow.setShape(GradientDrawable.RECTANGLE);
+        glow.setCornerRadius(radiusPx);
+        return new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{base, glow, sheen});
     }
 
     private void showIsland(String text, boolean mine) {
@@ -365,8 +394,8 @@ public class BubbleService extends Service {
                     island = new LinearLayout(this);
                     island.setOrientation(LinearLayout.HORIZONTAL);
                     island.setGravity(Gravity.CENTER_VERTICAL);
-                    island.setPadding(dp(14), dp(11), dp(16), dp(11));
-                    island.setElevation(dp(10));
+                    island.setPadding(dp(10), dp(6), dp(12), dp(6));
+                    island.setElevation(dp(8));
                     island.setClipToOutline(true);
                     island.setOnClickListener(v -> {
                         Intent open = new Intent(this, MainActivity.class);
@@ -379,17 +408,17 @@ public class BubbleService extends Service {
                     islandAvatar = new KaiAvatarView(this);
                     islandAvatar.setAnimate(!mine);
                     island.addView(islandAvatar,
-                            new LinearLayout.LayoutParams(dp(36), dp(36)));
+                            new LinearLayout.LayoutParams(dp(30), dp(26)));
 
                     islandEq = new EqualizerView(this);
                     LinearLayout.LayoutParams eqLp =
-                            new LinearLayout.LayoutParams(dp(34), dp(26));
-                    eqLp.setMargins(dp(9), 0, dp(9), 0);
+                            new LinearLayout.LayoutParams(dp(28), dp(20));
+                    eqLp.setMargins(dp(7), 0, dp(7), 0);
                     island.addView(islandEq, eqLp);
 
                     islandText = new TextView(this);
-                    islandText.setTextSize(15.5f);
-                    islandText.setLineSpacing(0, 1.12f);
+                    islandText.setTextSize(14.5f);
+                    islandText.setLineSpacing(0, 1.08f);
                     island.addView(islandText, new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -412,7 +441,7 @@ public class BubbleService extends Service {
                 islandText.setTextColor(mine
                         ? Color.parseColor("#BFDBFE") : Color.WHITE);
                 // 아이콘+이퀄라이저+여백을 뺀 만큼만 텍스트 폭 허용 (길면 아래로 늘어남)
-                islandText.setMaxWidth(maxW - dp(36 + 34 + 18 + 30));
+                islandText.setMaxWidth(maxW - dp(30 + 28 + 14 + 22));
 
                 // 목표 크기 측정
                 island.measure(
@@ -512,7 +541,7 @@ public class BubbleService extends Service {
 
                 SpeechBubbleTextView b = new SpeechBubbleTextView(this);
                 b.setText(text);
-                b.setTextSize(16);
+                b.setTextSize(15);
                 b.setMaxWidth(dp(262));
                 b.setTextColor(mine ? Color.WHITE : Color.parseColor("#111827"));
                 b.setBubbleStyle(!mine,
@@ -525,7 +554,7 @@ public class BubbleService extends Service {
                     avatar.setAnimate(true);   // 대답하는 동안 막대가 움직임
                     avatar.setElevation(dp(6));
                     LinearLayout.LayoutParams avLp =
-                            new LinearLayout.LayoutParams(dp(42), dp(42));
+                            new LinearLayout.LayoutParams(dp(40), dp(36));
                     avLp.setMargins(0, dp(2), dp(4), 0);
                     bubble.addView(avatar, avLp);
                     bubble.addView(b);
@@ -537,7 +566,7 @@ public class BubbleService extends Service {
                         WindowManager.LayoutParams.WRAP_CONTENT,
                         WindowManager.LayoutParams.WRAP_CONTENT);
                 if (circleBox != null && circleLp != null) {
-                    // 동그라미 근처(위쪽)에 말풍선 표시
+                    // 팝업 근처(위쪽)에 말풍선 표시
                     lp.gravity = Gravity.TOP | Gravity.START;
                     int screenW = getResources().getDisplayMetrics().widthPixels;
                     lp.x = Math.max(dp(8), Math.min(circleLp.x - dp(140), screenW - dp(330)));
@@ -568,7 +597,7 @@ public class BubbleService extends Service {
         });
     }
 
-    /** 동그라미도 말풍선도 없으면 서비스 종료 */
+    /** 팝업도 말풍선도 없으면 서비스 종료 */
     private void stopIfIdle() {
         ui.postDelayed(() -> {
             if (circleBox == null && bubble == null && island == null) stopSelf();
