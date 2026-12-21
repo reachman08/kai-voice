@@ -2978,7 +2978,20 @@ public class MainActivity extends Activity {
                             Lang.isExplicit(langTag()), confirming,
                             ownVoiceOnly(), enrolledPitch());
                     DiagLog.log("rec", "빈 전사 재시도 결과 text="
-                            + (text == null ? "(null)" : text));
+                            + (text == null ? "(null)" : text)
+                            + " wavBytes=" + r.wavBytes
+                            + " wavOk=" + r.wavOk
+                            + " durationMs=" + r.durationMs);
+                    // 7.6: 그래도 비면 다른 설정(단순 요청)으로 한 번 더.
+                    if ((text == null || text.trim().isEmpty())
+                            && !confirming) {
+                        text = GeminiClient.transcribeFallbackSettings(
+                                apiKey, wav,
+                                Lang.englishNameFor(langTag()),
+                                Lang.isExplicit(langTag()));
+                        DiagLog.log("rec", "빈 전사 다른 설정 재시도 결과 text="
+                                + (text == null ? "(null)" : text));
+                    }
                 }
                 errorMsg = null;
                 break;
@@ -3886,24 +3899,34 @@ public class MainActivity extends Activity {
                     if (!tapped) {
                         failReason = t("center_video_fail_tap");
                     } else if (play) {
-                        // 3) 재생 시작 확인 후에만 완료
-                        Thread.sleep(900);
-                        if (!otherMediaPlayingRaw()) {
-                            MediaControl.send(this, MediaControl.PLAY);
-                        }
-                        long deadline = System.currentTimeMillis() + 3500;
-                        boolean playing = otherMediaPlayingRaw();
-                        while (!playing
-                                && System.currentTimeMillis() < deadline) {
-                            Thread.sleep(350);
+                        // 3) 재생 시작 확인 후에만 완료.
+                        // 7.6: 클릭 후에도 playing=false면 재생 키를
+                        // 간격을 두고 추가 전송하고, 그래도 안 되면
+                        // 가운데를 한 번 더 눌러 재생 오버레이를 깨운다.
+                        boolean playing = false;
+                        for (int step = 0; step < 6 && !playing; step++) {
+                            Thread.sleep(step == 0 ? 900 : 1100);
                             playing = otherMediaPlayingRaw();
-                            if (!playing
-                                    && System.currentTimeMillis() > deadline - 1500) {
+                            DiagLog.log("media", "가운데 영상 재생 확인 step="
+                                    + step + " playing=" + playing);
+                            if (playing) break;
+                            if (step == 3) {
+                                boolean retap = svc.tap(cx, cy);
+                                DiagLog.log("media",
+                                        "가운데 영상 재클릭 ok=" + retap);
+                            } else {
                                 MediaControl.send(this, MediaControl.PLAY);
+                                DiagLog.log("media",
+                                        "가운데 영상 재생 키 추가 전송 step="
+                                                + step);
                             }
                         }
-                        DiagLog.log("media", "가운데 영상 재생 확인 playing="
-                                + playing);
+                        if (!playing) {
+                            Thread.sleep(900);
+                            playing = otherMediaPlayingRaw();
+                            DiagLog.log("media", "가운데 영상 최종 재생 확인 playing="
+                                    + playing);
+                        }
                         if (playing) ok = true;
                         else failReason = t("center_video_fail_play");
                     } else {
@@ -4777,6 +4800,17 @@ public class MainActivity extends Activity {
         Runnable clickHome = () -> {
             boolean ok = svc.clickByText("홈", "Home", "ホーム", "主页");
             DiagLog.log("media", "유튜브 홈 탭 클릭 ok=" + ok + " goal=" + goal);
+            if (!ok && youtubeForeground()) {
+                // 7.6: 홈 탭 글자를 못 찾으면 하단 왼쪽(홈 탭 위치)
+                // 좌표를 직접 누른다. 유튜브가 앞에 있을 때만 한다.
+                android.util.DisplayMetrics dm =
+                        getResources().getDisplayMetrics();
+                int hx = (int) (dm.widthPixels * 0.10f);
+                int hy = (int) (dm.heightPixels * 0.955f);
+                ok = svc.tap(hx, hy);
+                DiagLog.log("media", "유튜브 홈 탭 좌표 클릭 ok=" + ok
+                        + " x=" + hx + " y=" + hy + " goal=" + goal);
+            }
             if (ok) {
                 MediaControl.send(this, MediaControl.PAUSE);
                 String msg = "유튜브 홈 화면으로 갔어요. 영상은 일시정지 상태예요.";

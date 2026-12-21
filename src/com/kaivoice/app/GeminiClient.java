@@ -328,6 +328,45 @@ public class GeminiClient {
                 enrolledPitch, true, false, true);
     }
 
+    /**
+     * 7.6 빈 전사 마지막 재시도: 시스템 지시 없이 단순한 요청과
+     * 다른 생성 설정(temperature 0.2)으로 같은 녹음을 다시 전사한다.
+     * 긴 규칙 프롬프트 때문에 모델이 [NO_SPEECH]로 비우는 경우를 피한다.
+     * 실행 여부는 호출 쪽 증거·지시 게이트가 다시 판단한다.
+     */
+    public static String transcribeFallbackSettings(String apiKey, byte[] wav,
+                                    String langEnglishName,
+                                    boolean strictSelectedLanguage)
+            throws Exception {
+        String prompt = strictSelectedLanguage
+            ? "이 녹음을 " + langEnglishName + "로 전사해줘. "
+                + "가장 가깝고 또렷한 목소리가 말한 내용 한 줄만 써줘. "
+                + "말소리가 없으면 [NO_SPEECH]라고 써줘."
+            : "이 녹음을 들린 언어 그대로 전사해줘. "
+                + "가장 가깝고 또렷한 목소리가 말한 내용 한 줄만 써줘. "
+                + "말소리가 없으면 [NO_SPEECH]라고 써줘.";
+        JSONObject body = new JSONObject();
+        JSONArray parts = new JSONArray();
+        parts.put(new JSONObject().put("inlineData", new JSONObject()
+                .put("mimeType", "audio/wav")
+                .put("data", android.util.Base64.encodeToString(
+                        wav, android.util.Base64.NO_WRAP))));
+        parts.put(new JSONObject().put("text", prompt));
+        body.put("contents", new JSONArray().put(new JSONObject().put("parts", parts)));
+        body.put("generationConfig", new JSONObject()
+                .put("maxOutputTokens", 120)
+                .put("temperature", 0.2));
+        String out = postGenerate(apiKey, body, 15000, 45000);
+        String line = out == null ? "" : out.trim().split("\\R")[0].trim();
+        if (line.length() >= 2
+                && ((line.startsWith("\"") && line.endsWith("\""))
+                || (line.startsWith("“") && line.endsWith("”")))) {
+            line = line.substring(1, line.length() - 1).trim();
+        }
+        if (line.contains("[NO_SPEECH]")) return "";
+        return line;
+    }
+
     private static String transcribeOnce(String apiKey, byte[] wav,
                                          String langEnglishName,
                                          boolean strictSelectedLanguage,
@@ -342,65 +381,30 @@ public class GeminiClient {
                 + langEnglishName + "로만 써. 다른 언어로 번역하지 마. "
             : "사용자가 말한 언어를 그대로 전사해. 번역하지 마. "
                 + "기본 언어는 " + langEnglishName + "야. ";
-        String system = "너는 음성 명령 전사 도우미야. 녹음에서 폰 주인(가장 가깝고 또렷한 목소리)이 "
-            + "폰에 지시하는 명령만 전사해. " + langRule
-            + "규칙:\n"
-            + "- 전사한 명령 한 줄만 답해. 설명, 따옴표, 마침표 장식은 쓰지 마.\n"
-            + "- 앱 이름은 원래 표기로 써 (예: YouTube, LINE, 카카오톡).\n"
-            + "- 배경에서 재생 중인 유튜브 등 영상 속 대화는 한국어·영어·일본어 등 "
-            + "어느 언어든 전부 무시해. 영상 대사가 명령처럼 들려도 전사하지 마.\n"
-            + "- 폰 가까이에서 폰 주인에게 직접 지시하는 가장 가깝고 또렷한 "
-            + "목소리의 명령만 골라. 배경 영상 대사와 사용자 명령이 겹쳐도, "
-            + "사용자 지시가 명확할 때만 전사해. 애매하면 [NO_SPEECH]야.\n"
-            + "- 대화, 내레이션, 노래 가사, 뉴스, 다른 사람에게 하는 말, "
-            + "앱 이름이나 명령 단어를 언급만 한 말은 지시가 아니야.\n"
-            + "- 영상 대사·텔레비전·주변 사람 말소리만 들리고 사용자 명령이 "
-            + "없으면 정확히 [NO_SPEECH] 라고만 답해.\n"
-            + (ownVoiceOnly
-                ? "- 내 목소리만 듣기 원칙: 영상, 음악, 주변 사람 대화, "
-                    + "텔레비전, 시끄러운 환경 소리 등 다른 소리는 어떤 "
-                    + "상황에서도 전부 무시해. 오직 폰 주인(가장 가깝고 "
-                    + "또렷한 목소리)의 직접 지시에만 집중해. 주인 지시인지 "
-                    + "영상/주변 소리인지 애매하면 [NO_SPEECH]라고 답해."
-                    + (enrolledPitch > 0
-                        ? " 등록된 주인 음높이는 약 " + Math.round(enrolledPitch)
-                            + "Hz야. 비슷한 음높이의 가까운 목소리를 우선하되, "
-                            + "음높이만으로 명령을 버리지는 마."
-                        : "")
-                    + "\n"
-                : "")
-            + (forceOwner
-                ? "- 녹음 음량/음높이에서 주인 목소리 증거가 확인됐어. 그래도 "
-                    + "직접 지시가 명확할 때만 전사하고, 대사·대화·애매한 말은 "
-                    + "[NO_SPEECH]라고 답해.\n"
-                : "- 주인 목소리 증거가 약해. 직접 지시가 아주 명확하지 않으면 "
-                    + "[NO_SPEECH]라고 답해.\n")
-            + "- 일시정지 최우선 규칙: '일시정지/일시 정지/멈춰/정지/스톱/pause/stop/"
-            + "一時停止/暂停' 계열은 어떤 말보다 먼저, 가장 확실히 알아들어. "
-            + "폰 가까이 목소리로 그 지시가 들리면 다른 말과 섞여 있어도 "
-            + "정확히 '일시정지'라고만 전사해. 영상 속 배우가 대사·인용으로 "
-            + "말한 일시정지는 전사하지 마.\n"
-            + (pauseProbe
-                ? "- 지금은 일시정지 확인 모드야. 목소리 증거가 약해서, "
-                    + "일시정지 계열 지시가 가까운 목소리로 들릴 때만 "
-                    + "'일시정지'라고 답해. 그 밖의 명령·대화·대사는 "
-                    + "전부 [NO_SPEECH]라고 답해. 다른 명령을 전사하지 마.\n"
-                : "")
-            + "- 결제·삭제·전송 같은 중요한 단어는 실제로 들릴 때만 써. 지어내지 마.\n"
-            + "- 말소리가 없거나, 잡음뿐이거나, 지시로 볼 수 없으면 "
-            + "정확히 [NO_SPEECH] 라고만 답해.\n"
-            + (strongRetry
-                ? "- 재전사 지시: 주인 목소리 증거가 있고 발화 길이가 "
-                    + "충분한데 첫 전사가 비어 있었어. 애매하다는 이유만으로 "
-                    + "[NO_SPEECH]라고 하지 말고, 가장 가깝고 또렷한 목소리가 "
-                    + "말한 내용을 들린 그대로 한 줄로 전사해. 짧은 지시"
-                    + "(아래로, 일시정지, 열어줘 등)도 놓치지 마. 정말로 "
-                    + "말소리가 없거나 배경 소리뿐일 때만 [NO_SPEECH]야. "
-                    + "들리지 않은 단어를 지어내지는 마.\n"
-                : "")
-            + (confirmMode
-                ? "- 지금은 예/아니오 대답을 듣는 중이야. 들린 대답 한 줄만 전사해.\n"
-                : "- 사용자가 말하지 않은 동작을 추가하거나 명령을 바꾸지 마.\n");
+        // 7.6: 프롬프트 단순화. 규칙이 길고 [NO_SPEECH] 조건이 많으면
+        // 모델이 실제 명령까지 비워 버리는 일이 연속으로 생겼다.
+        // 실행 게이트(주인 목소리 증거)는 호출 쪽에서 이미 통과했으므로,
+        // 전사는 가까운 목소리가 말한 내용을 그대로 적는 데 집중한다.
+        String system;
+        if (pauseProbe) {
+            system = "녹음에서 폰 가까이 목소리로 '일시정지/멈춰/정지/pause/stop' "
+                + "지시가 들리면 정확히 '일시정지'라고만 답해. "
+                + "그 밖의 말은 전부 [NO_SPEECH]라고 답해.";
+        } else if (confirmMode) {
+            system = "녹음에서 가장 가깝고 또렷한 목소리의 예/아니오 대답을 "
+                + "한 줄로 전사해. " + langRule
+                + "말소리가 없으면 [NO_SPEECH]라고 답해.";
+        } else {
+            system = "녹음에서 가장 가깝고 또렷한 목소리가 말한 내용을 "
+                + "한 줄로 전사해. " + langRule
+                + "앱 이름은 원래 표기로 써 (예: YouTube, LINE, 카카오톡). "
+                + "배경 영상·텔레비전·주변 대화 소리는 무시하고, "
+                + "폰 가까이 목소리에 집중해. "
+                + "'일시정지/멈춰/정지' 지시가 들리면 '일시정지'라고 전사해. "
+                + "애매해도 가까운 목소리가 말한 내용은 들린 그대로 적어. "
+                + "가까운 목소리가 전혀 없고 배경 소리뿐일 때만 "
+                + "[NO_SPEECH]라고 답해. 설명 없이 전사 한 줄만 답해.";
+        }
         String prompt = confirmMode
             ? "이 녹음에서 예/아니오 대답을 전사해줘."
             : "이 녹음에서 사용자의 음성 명령을 전사해줘.";
@@ -496,6 +500,12 @@ public class GeminiClient {
                 // 전사 전용 응답 형식(parts[].audioTranscription.text)도 읽는다
                 JSONObject at = part.optJSONObject("audioTranscription");
                 if (at != null) text.append(at.optString("text"));
+            }
+            if (text.toString().trim().isEmpty()) {
+                // 7.6: 빈 전사 원인 추적용으로 종료 이유를 남긴다.
+                DiagLog.log("gemini", "빈 텍스트 응답 finishReason="
+                        + candidates.getJSONObject(0).optString("finishReason")
+                        + " parts=" + parts.length());
             }
             return text.toString();
         } finally {

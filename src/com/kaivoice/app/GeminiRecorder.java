@@ -74,6 +74,8 @@ public class GeminiRecorder {
         public float onsetRatio = 0f;         // onset 음량 / 배경 기준선
         public float peakRatio = 0f;          // 최대 음량 / 배경 기준선
         public String evidenceReason = "none";
+        public int wavBytes = 0;              // 7.6: 전사로 보내는 WAV 크기
+        public boolean wavOk = false;         // 7.6: WAV 헤더/길이 무결성
     }
 
     /**
@@ -438,8 +440,22 @@ public class GeminiRecorder {
                     System.arraycopy(pcmBytes, 0, trimmed, 0, trimmed.length);
                     pcmBytes = trimmed;
                 }
+                // 7.6 WAV 무결성: PCM은 16비트라 짝수 바이트여야 하고,
+                // 헤더의 data 크기가 실제 길이와 맞아야 전사가 비지 않는다.
+                if ((pcmBytes.length & 1) != 0) {
+                    byte[] even = new byte[pcmBytes.length - 1];
+                    System.arraycopy(pcmBytes, 0, even, 0, even.length);
+                    pcmBytes = even;
+                }
                 result.durationMs = pcmBytes.length / 2 * 1000L / SAMPLE_RATE;
                 result.wav = encodeWav(pcmBytes);
+                result.wavBytes = result.wav.length;
+                result.wavOk = validateWav(result.wav, pcmBytes.length);
+                if (!result.wavOk) {
+                    DiagLog.log("rec", "WAV 무결성 이상 wavBytes="
+                            + result.wavBytes + " pcmBytes=" + pcmBytes.length
+                            + " durationMs=" + result.durationMs);
+                }
                 // 목소리 확인용 음높이 (등록 음높이와 가까운 프레임 우선)
                 try {
                     short[] samples = pcmToShorts(pcmBytes);
@@ -471,6 +487,8 @@ public class GeminiRecorder {
                     + " peakRatio=" + String.format(java.util.Locale.US, "%.2f", result.peakRatio)
                     + " evidenceReason=" + result.evidenceReason
                     + " matchedPitchFrames=" + result.matchedPitchFrames
+                    + " wavBytes=" + result.wavBytes
+                    + " wavOk=" + result.wavOk
                     + " source=" + source
                     + " ns=" + result.noiseSuppressor
                     + " aec=" + result.echoCanceler
@@ -574,7 +592,9 @@ public class GeminiRecorder {
             if (pos >= samples.length) break;
         }
         VoicePrint.Result vp = new VoicePrint.Result();
-        if (pos > 0) VoicePrint.analyze(samples, pos, vp, targetPitch);
+        // 7.6: 음높이 프레임(2048샘플)이 안 차면 분석하지 않는다.
+        // 짧은 프리롤(1920샘플 등)에서 배열 밖을 읽던 예외 방지.
+        if (pos >= 2048) VoicePrint.analyze(samples, pos, vp, targetPitch);
         return vp;
     }
 
@@ -614,6 +634,28 @@ public class GeminiRecorder {
             samples[i] = (short) ((pcm[i * 2] & 0xff) | (pcm[i * 2 + 1] << 8));
         }
         return samples;
+    }
+
+    /** 7.6: WAV 헤더(RIFF/WAVE/fmt/data)와 길이 필드가 실제와 맞는지 본다 */
+    static boolean validateWav(byte[] wav, int pcmBytes) {
+        if (wav == null || wav.length != 44 + pcmBytes || pcmBytes <= 0) {
+            return false;
+        }
+        if (wav[0] != 'R' || wav[1] != 'I' || wav[2] != 'F' || wav[3] != 'F'
+                || wav[8] != 'W' || wav[9] != 'A' || wav[10] != 'V'
+                || wav[11] != 'E'
+                || wav[36] != 'd' || wav[37] != 'a' || wav[38] != 't'
+                || wav[39] != 'a') {
+            return false;
+        }
+        int riffSize = (wav[4] & 0xff) | ((wav[5] & 0xff) << 8)
+                | ((wav[6] & 0xff) << 16) | ((wav[7] & 0xff) << 24);
+        int dataSize = (wav[40] & 0xff) | ((wav[41] & 0xff) << 8)
+                | ((wav[42] & 0xff) << 16) | ((wav[43] & 0xff) << 24);
+        int sampleRate = (wav[24] & 0xff) | ((wav[25] & 0xff) << 8)
+                | ((wav[26] & 0xff) << 16) | ((wav[27] & 0xff) << 24);
+        return riffSize == 36 + pcmBytes && dataSize == pcmBytes
+                && sampleRate == SAMPLE_RATE;
     }
 
     /** 16kHz 모노 16비트 PCM을 WAV 파일 바이트로 감싼다 */

@@ -180,6 +180,19 @@ public class VoicePrint {
 
     static void analyze(short[] samples, int length, Result result, float targetPitch) {
         int frame = 2048; // 128ms: 낮은 남자 목소리(60Hz)도 한 주기가 들어감
+        // 7.6: 프리롤이 아직 짧을 때(예: 1920샘플) 프레임 하나도 안 차는데
+        // frames 계산이 1이 돼 배열 밖을 읽던 예외 수정. 짧으면 음높이
+        // 판정을 건너뛰고 조용히 돌아간다 (녹음 자체는 계속된다).
+        if (samples == null || length < frame) {
+            result.maxRms = 0f;
+            result.loudFrames = 0;
+            result.validFrames = 0;
+            result.matchedFrames = 0;
+            result.bestPeriodicity = 0f;
+            result.error = TOO_QUIET;
+            return;
+        }
+        if (length > samples.length) length = samples.length;
         // 1차: 프레임별 음량을 먼저 재서, 이 녹음 안에서의 상대 기준으로 판정한다.
         // 폰마다 마이크 음량이 달라서 고정 임계값만 쓰면 정상 목소리도
         // "너무 조용하다"고 거부하는 일이 생긴다.
