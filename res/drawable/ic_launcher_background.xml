@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- KaiVoice 아이콘 배경 (5.0): 1번 디자인처럼 파랑/보라 블러 글로우가 비치는 느낌 -->
+<!-- KaiVoice 아이콘 배경 (5.1): 아이보리 블러가 비치는 느낌 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <gradient
-        android:startColor="#0B1030"
-        android:centerColor="#2E2A72"
-        android:endColor="#1D4ED8"
+        android:startColor="#FFFFF0"
+        android:centerColor="#FAF3E0"
+        android:endColor="#F5EEDC"
         android:angle="315" />
 </shape>
