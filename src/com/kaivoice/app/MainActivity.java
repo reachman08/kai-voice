@@ -24,7 +24,9 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -120,6 +122,10 @@ public class MainActivity extends Activity {
     private LinearLayout chatLayout;
     private Button micButton, stopButton;
     private EditText keyInput, commandInput;
+    // 5.2: API 키 저장 상태를 분명히 보여주는 표시와 버튼
+    private TextView keyStatusView;
+    private Button keyTestButton, keyDeleteButton;
+    private final AtomicBoolean keyTesting = new AtomicBoolean(false);
 
     private SpeechRecognizer recognizer;
     private TextToSpeech tts;
@@ -242,6 +248,7 @@ public class MainActivity extends Activity {
         // 앱을 열면 팝업 복원. 단, 멈춰 둔 상태에서는 ✕로 닫은 팝업을 되살리지 않음 (5.1)
         if (!listeningHalted()) prefs.edit().putBoolean("circle_dismissed", false).apply();
         refreshA11yStatus();
+        refreshKeyStatus();   // 5.2: 저장된 키 상태를 항상 분명히 표시
         BubbleService.hideCircle(this);   // 앱 화면에서는 팝업을 숨김 (다른 앱 위에서만 표시)
         // 5.1: 멈춰 둔 상태에서는 앱을 다시 열어도 자동으로 듣지 않는다.
         // 팝업을 눌러서 연 경우(listen=true)만 사용자가 시작을 누른 것으로 본다.
@@ -537,13 +544,30 @@ public class MainActivity extends Activity {
         keyInput.setPadding(dp(14), dp(14), dp(14), dp(14));
         keyInput.setLayoutParams(ilp);
         setCard.addView(keyInput);
-        Button saveKey = primaryButton(t("save_key"), NAVY);
-        saveKey.setOnClickListener(v -> {
-            prefs.edit().putString("api_key", keyInput.getText().toString().trim()).apply();
-            toast(t("saved"));
-            setStatus(t("ready"));
+        // 5.2: 저장됐는지 한눈에 보이는 상태 표시 (마스킹된 키 + 저장 시간)
+        keyStatusView = label("", 15, TEXT, true);
+        keyStatusView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        keyStatusView.setBackground(rounded(Color.parseColor("#EEF2FF"), 12));
+        LinearLayout.LayoutParams kslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        kslp.setMargins(0, dp(10), 0, 0);
+        keyStatusView.setLayoutParams(kslp);
+        setCard.addView(keyStatusView);
+        keyInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence cs, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence cs, int a, int b, int c) { }
+            @Override public void afterTextChanged(Editable e) { refreshKeyStatus(); }
         });
+        Button saveKey = primaryButton("💾  " + t("save_key"), NAVY);
+        saveKey.setOnClickListener(v -> saveApiKey());
         setCard.addView(saveKey);
+        keyTestButton = primaryButton(t("key_test_btn"), GREEN);
+        keyTestButton.setOnClickListener(v -> testApiKey());
+        setCard.addView(keyTestButton);
+        keyDeleteButton = primaryButton(t("key_delete_btn"), RED);
+        keyDeleteButton.setOnClickListener(v -> deleteApiKey());
+        setCard.addView(keyDeleteButton);
+        refreshKeyStatus();
         TextView keyHint = label(t("key_hint"), 12, SUB, false);
         keyHint.setPadding(0, dp(8), 0, dp(4));
         setCard.addView(keyHint);
@@ -851,6 +875,190 @@ public class MainActivity extends Activity {
         desc.setPadding(0, dp(4), 0, 0);
         card.addView(desc);
         return sw;
+    }
+
+    // ---------- API 키 저장 확인 (5.2) ----------
+
+    /** 키를 앞 4자리·뒤 4자리만 보이게 가린다. 전체 키는 절대 표시하지 않는다. */
+    private static String maskedKey(String key) {
+        if (key == null) return "";
+        String k = key.trim();
+        if (k.length() >= 12) return k.substring(0, 4) + "••••" + k.substring(k.length() - 4);
+        if (k.length() >= 6) return k.substring(0, 2) + "••••" + k.substring(k.length() - 2);
+        return "••••";
+    }
+
+    private String keySavedTimeText() {
+        long at = prefs.getLong("api_key_saved_at", 0L);
+        if (at <= 0) return null;
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                .format(new Date(at));
+    }
+
+    /**
+     * 저장된 키 상태를 설정 카드에 분명히 표시한다.
+     * 키가 없으면 "아직 저장 안 됐어요", 있으면 마스킹된 키와 저장 시간,
+     * 입력칸 내용이 저장된 키와 다르면 아직 저장 안 됐다고 알려준다.
+     */
+    private void refreshKeyStatus() {
+        if (keyStatusView == null) return;
+        String saved = prefs.getString("api_key", "").trim();
+        String input = keyInput == null ? "" : keyInput.getText().toString().trim();
+        final String text;
+        final int color;
+        final int bg;
+        if (saved.isEmpty()) {
+            text = t("key_not_saved");
+            color = RED;
+            bg = Color.parseColor("#FEF2F2");
+        } else {
+            String when = keySavedTimeText();
+            String base = when == null
+                    ? String.format(Locale.getDefault(), t("key_status_saved_notime"), maskedKey(saved))
+                    : String.format(Locale.getDefault(), t("key_status_saved"), maskedKey(saved), when);
+            if (!input.isEmpty() && !input.equals(saved)) {
+                text = base + "\n" + t("key_unsaved_change");
+                color = Color.parseColor("#B45309");
+                bg = Color.parseColor("#FFFBEB");
+            } else {
+                text = base;
+                color = GREEN;
+                bg = Color.parseColor("#ECFDF5");
+            }
+        }
+        final boolean hasKey = !saved.isEmpty();
+        ui.post(() -> {
+            if (keyStatusView == null) return;
+            keyStatusView.setText(text);
+            keyStatusView.setTextColor(color);
+            keyStatusView.setBackground(rounded(bg, 12));
+            if (keyTestButton != null && !keyTesting.get()) {
+                keyTestButton.setEnabled(hasKey);
+                keyTestButton.setAlpha(hasKey ? 1f : 0.45f);
+            }
+            if (keyDeleteButton != null) {
+                keyDeleteButton.setEnabled(hasKey);
+                keyDeleteButton.setAlpha(hasKey ? 1f : 0.45f);
+            }
+        });
+    }
+
+    /** 키 저장: 실제로 저장됐는지 다시 읽어 확인한 뒤 분명히 알려준다. */
+    private void saveApiKey() {
+        String key = keyInput == null ? "" : keyInput.getText().toString().trim();
+        if (key.isEmpty()) {
+            // 빈 칸으로 저장하면 기존 키까지 지워지는 오해를 막는다. 삭제는 삭제 버튼으로.
+            toast(t("key_empty_warn"));
+            addBubble(t("key_empty_warn"), false);
+            setStatus(t("key_empty_warn"));
+            refreshKeyStatus();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        boolean ok = prefs.edit()
+                .putString("api_key", key)
+                .putLong("api_key_saved_at", now)
+                .commit();
+        // 저장한 값을 다시 읽어 정말 들어갔는지 확인
+        String reread = prefs.getString("api_key", "").trim();
+        refreshKeyStatus();
+        if (ok && key.equals(reread)) {
+            String msg = t("key_saved_ok") + "\n"
+                    + String.format(Locale.getDefault(), t("key_status_saved"),
+                            maskedKey(key), keySavedTimeText());
+            toast(t("key_saved_ok"));
+            addBubble(msg, false);
+            setStatus(t("key_saved_ok"));
+            appendLog(msg);
+        } else {
+            toast(t("key_save_fail"));
+            addBubble(t("key_save_fail"), false);
+            setStatus(t("key_save_fail"));
+        }
+    }
+
+    /** 저장된 키로 Gemini에 가벼운 요청을 보내 정상 작동하는지 확인한다. */
+    private void testApiKey() {
+        String saved = prefs.getString("api_key", "").trim();
+        String input = keyInput == null ? "" : keyInput.getText().toString().trim();
+        if (saved.isEmpty()) {
+            toast(t("key_not_saved"));
+            addBubble(t("key_not_saved"), false);
+            refreshKeyStatus();
+            return;
+        }
+        if (!input.isEmpty() && !input.equals(saved)) {
+            // 테스트 대상이 저장된 키인지 입력칸 키인지 헷갈리지 않게 먼저 저장하게 한다
+            toast(t("key_unsaved_change"));
+            addBubble(t("key_unsaved_change"), false);
+            refreshKeyStatus();
+            return;
+        }
+        if (!keyTesting.compareAndSet(false, true)) return;
+        ui.post(() -> {
+            if (keyTestButton != null) {
+                keyTestButton.setEnabled(false);
+                keyTestButton.setAlpha(0.45f);
+                keyTestButton.setText(t("key_testing"));
+            }
+        });
+        setStatus(t("key_testing"));
+        addBubble(t("key_testing"), false);
+        new Thread(() -> {
+            String result;
+            boolean success;
+            try {
+                GeminiClient.testKey(saved);
+                success = true;
+                result = t("key_test_ok") + "\n"
+                        + String.format(Locale.getDefault(),
+                                t("key_status_saved_notime").split("\n")[0],
+                                maskedKey(saved));
+            } catch (Exception e) {
+                success = false;
+                String reason = e.getMessage();
+                if (reason == null || reason.trim().isEmpty()
+                        || e instanceof java.io.IOException) {
+                    reason = t("key_test_netfail");
+                }
+                result = String.format(Locale.getDefault(), t("key_test_fail"), reason);
+            }
+            final String show = result;
+            keyTesting.set(false);
+            ui.post(() -> {
+                if (keyTestButton != null) keyTestButton.setText(t("key_test_btn"));
+                refreshKeyStatus();
+            });
+            toast(show.split("\n")[0]);
+            addBubble(show, false);
+            setStatus(show.split("\n")[0]);
+            appendLog(show);
+        }).start();
+    }
+
+    /** 저장된 키 삭제: 중요한 동작이라 한 번 확인하고, 지운 뒤 분명히 알려준다. */
+    private void deleteApiKey() {
+        String saved = prefs.getString("api_key", "").trim();
+        if (saved.isEmpty()) {
+            toast(t("key_not_saved"));
+            addBubble(t("key_not_saved"), false);
+            refreshKeyStatus();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(t("key_delete_title"))
+                .setMessage(String.format(Locale.getDefault(), t("key_delete_msg"), maskedKey(saved)))
+                .setPositiveButton(t("key_delete_btn"), (d, w) -> {
+                    prefs.edit().remove("api_key").remove("api_key_saved_at").commit();
+                    if (keyInput != null) keyInput.setText("");
+                    refreshKeyStatus();
+                    toast(t("key_deleted"));
+                    addBubble(t("key_deleted") + "\n" + t("key_not_saved"), false);
+                    setStatus(t("key_deleted"));
+                    appendLog(t("key_deleted"));
+                })
+                .setNegativeButton(t("no"), null)
+                .show();
     }
 
     private void refreshVoiceStatus() {

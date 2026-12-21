@@ -124,6 +124,15 @@ public class GeminiClient {
         return line;
     }
 
+    /**
+     * 키 유효성 테스트 (5.2): 아주 가벼운 요청 하나를 보내 본다.
+     * 성공하면 조용히 돌아오고, 실패하면 쉬운 말 이유를 담은 예외를 던진다.
+     * (인터넷 문제 같은 IOException은 그대로 던져서 부르는 쪽에서 안내한다.)
+     */
+    public static void testKey(String apiKey) throws Exception {
+        generateText(apiKey, "짧게 답해.", "OK라고만 답해.", 8, false);
+    }
+
     private static String generateText(String apiKey, String system, String prompt,
                                        int maxOutputTokens, boolean json) throws Exception {
         JSONObject body = new JSONObject();
@@ -189,6 +198,11 @@ public class GeminiClient {
     }
 
     private static String friendlyError(int code, String detail) {
+        if (detail != null && (detail.contains("API_KEY_INVALID")
+                || detail.contains("API key not valid"))) {
+            return "API 키가 맞지 않아요. 키를 복사할 때 앞뒤 글자가 빠지거나 "
+                    + "다른 글자가 섞이지 않았는지 확인해 주세요.";
+        }
         if (code == 400 || code == 403) {
             return "API 키가 맞지 않는 것 같아요. 설정에서 키를 다시 확인해 주세요. (오류 " + code + ")";
         }
