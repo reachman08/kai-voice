@@ -1,5 +1,6 @@
 package com.kaivoice.app;
 
+import android.animation.ValueAnimator;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -15,6 +16,8 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -29,9 +32,12 @@ import android.widget.Toast;
  *   오르락내리락하고, 대기 중에는 잔잔하게 멈춰 있다 (4.6).
  * - ✕ 종료 버튼 (4.5): 동그라미 오른쪽 위에 붙어 있고, 누르면 듣기를 멈추고
  *   팝업이 사라진다. 드래그하면 동그라미와 함께 이동한다.
- * - 말풍선: KaiVoice의 대답을 음성이 아니라 만화 말풍선으로 보여준다 (4.6).
- *   AI 대답은 왼쪽에 KaiVoice 아이콘이 붙고 꼬리가 아이콘을 가리키며,
- *   대답하는 동안 아이콘 막대가 움직인다. 내 지시는 파란색에 오른쪽 꼬리.
+ * - 말풍선: KaiVoice의 대답을 음성이 아니라 말풍선으로 보여준다.
+ *   기본은 다이나믹 아일랜드 스타일 (4.7): 화면 상단 중앙, 전면 카메라
+ *   (펀치홀) 아래에서 검은 알약(pill)이 부드럽게 커지며 아이콘+이퀄라이저+
+ *   텍스트를 보여주고, 끝나면 다시 작게 줄어들며 사라진다.
+ *   텍스트가 길면 알약이 아래로 늘어난다.
+ *   설정에서 끄면 기존 만화 말풍선 (4.6: 아이콘+꼬리, 내 지시는 파란색)으로 돌아간다.
  *
  * SYSTEM_ALERT_WINDOW(다른 앱 위에 표시) 권한이 없으면 아무것도 하지 않는다
  * (앱 내 말풍선으로 폴백). 권한 안내는 MainActivity 설정 카드에서 한다.
@@ -43,7 +49,13 @@ public class BubbleService extends Service {
     private static final String ACTION_HIDE_CIRCLE = "hide_circle";
 
     private WindowManager wm;
-    private LinearLayout bubble;   // 아이콘 + 꼬리 말풍선 (4.6)
+    private LinearLayout bubble;   // 아이콘 + 꼬리 말풍선 (4.6, 기존 방식)
+    private LinearLayout island;   // 다이나믹 아일랜드 알약 (4.7)
+    private TextView islandText;
+    private EqualizerView islandEq;
+    private KaiAvatarView islandAvatar;
+    private WindowManager.LayoutParams islandLp;
+    private ValueAnimator islandAnimator;
     private FrameLayout circleBox;   // 동그라미 + ✕ 버튼을 함께 담는 상자
     private FrameLayout circle;
     private EqualizerView circleEq;  // 동그라미 안 이퀄라이저 (4.6)
@@ -53,6 +65,10 @@ public class BubbleService extends Service {
     private WindowManager.LayoutParams circleLp;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable hideBubbleRunnable = this::hideBubbleOnly;
+
+    // 다이나믹 아일랜드 크기 (4.7): 작게 시작해 내용만큼 커진다
+    private static final int ISLAND_SMALL_W = 124;   // dp, 카메라 아래 작은 알약
+    private static final int ISLAND_SMALL_H = 38;    // dp
 
     public static boolean canShow(Context ctx) {
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx);
@@ -92,11 +108,16 @@ public class BubbleService extends Service {
         eqState = state;
         eqLevel = level;
         BubbleService b = instance;
-        if (b != null && b.circleEq != null) {
+        if (b != null && (b.circleEq != null || b.islandEq != null)) {
             b.ui.post(() -> {
-                if (b.circleEq == null) return;
-                if (b.circleEq.getState() != state) b.circleEq.setState(state);
-                b.circleEq.setLevel(level);
+                if (b.circleEq != null) {
+                    if (b.circleEq.getState() != state) b.circleEq.setState(state);
+                    b.circleEq.setLevel(level);
+                }
+                if (b.islandEq != null && state != EqualizerView.IDLE) {
+                    if (b.islandEq.getState() != state) b.islandEq.setState(state);
+                    b.islandEq.setLevel(level);
+                }
             });
         }
     }
@@ -295,7 +316,181 @@ public class BubbleService extends Service {
 
     // ---------- 말풍선 ----------
 
+    /** 다이나믹 아일랜드 방식 사용 여부 (4.7, 기본 켜짐). 끄면 기존 만화 말풍선 */
+    private boolean islandStyle() {
+        return getSharedPreferences("kaivoice", MODE_PRIVATE)
+                .getBoolean("bubble_island", true);
+    }
+
     private void showBubble(String text, boolean mine) {
+        if (islandStyle()) {
+            showIsland(text, mine);
+            return;
+        }
+        showClassicBubble(text, mine);
+    }
+
+    // ---------- 다이나믹 아일랜드 말풍선 (4.7) ----------
+
+    /** 상태바 높이(px). 카메라(펀치홀)가 있는 영역이라 그 아래에 알약을 둔다 */
+    private int statusBarHeight() {
+        int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        int h = id > 0 ? getResources().getDimensionPixelSize(id) : 0;
+        return h > 0 ? h : dp(28);
+    }
+
+    private GradientDrawable islandBackground(int heightPx) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setColor(Color.parseColor("#050508"));
+        // 알약: 모서리 반경을 높이의 절반으로 (길어지면 최대 30dp까지만 둥글게)
+        bg.setCornerRadius(Math.min(heightPx / 2f, dp(30)));
+        bg.setStroke(Math.max(1, dp(1)), Color.argb(70, 255, 255, 255));
+        return bg;
+    }
+
+    private void showIsland(String text, boolean mine) {
+        ui.post(() -> {
+            try {
+                // 기존 만화 말풍선이 떠 있으면 치운다
+                if (bubble != null && wm != null) {
+                    try { wm.removeView(bubble); } catch (Exception ignored) { }
+                    bubble = null;
+                }
+                int screenW = getResources().getDisplayMetrics().widthPixels;
+                int maxW = Math.min(screenW - dp(24), dp(430));
+
+                boolean fresh = island == null;
+                if (fresh) {
+                    island = new LinearLayout(this);
+                    island.setOrientation(LinearLayout.HORIZONTAL);
+                    island.setGravity(Gravity.CENTER_VERTICAL);
+                    island.setPadding(dp(14), dp(11), dp(16), dp(11));
+                    island.setElevation(dp(10));
+                    island.setClipToOutline(true);
+                    island.setOnClickListener(v -> {
+                        Intent open = new Intent(this, MainActivity.class);
+                        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        startActivity(open);
+                        hideBubbleOnly();
+                    });
+
+                    islandAvatar = new KaiAvatarView(this);
+                    islandAvatar.setAnimate(!mine);
+                    island.addView(islandAvatar,
+                            new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+                    islandEq = new EqualizerView(this);
+                    LinearLayout.LayoutParams eqLp =
+                            new LinearLayout.LayoutParams(dp(34), dp(26));
+                    eqLp.setMargins(dp(9), 0, dp(9), 0);
+                    island.addView(islandEq, eqLp);
+
+                    islandText = new TextView(this);
+                    islandText.setTextSize(15.5f);
+                    islandText.setLineSpacing(0, 1.12f);
+                    island.addView(islandText, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                    islandLp = overlayParams(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H));
+                    // 상단 중앙: 삼성 S24 전면 카메라(펀치홀) 바로 아래.
+                    // 상태바와 겹치지 않게 상태바 높이 + 6dp 아래에 둔다.
+                    islandLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                    islandLp.y = statusBarHeight() + dp(6);
+                    island.setBackground(islandBackground(dp(ISLAND_SMALL_H)));
+                    setIslandContentAlpha(0f);
+                    windowManager().addView(island, islandLp);
+                }
+
+                islandAvatar.setAnimate(!mine);
+                islandEq.setState(eqState != EqualizerView.IDLE ? eqState
+                        : (mine ? EqualizerView.THINKING : EqualizerView.SPEAKING));
+                islandEq.setLevel(eqLevel);
+                islandText.setText(text);
+                islandText.setTextColor(mine
+                        ? Color.parseColor("#BFDBFE") : Color.WHITE);
+                // 아이콘+이퀄라이저+여백을 뺀 만큼만 텍스트 폭 허용 (길면 아래로 늘어남)
+                islandText.setMaxWidth(maxW - dp(36 + 34 + 18 + 30));
+
+                // 목표 크기 측정
+                island.measure(
+                        View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                int targetW = Math.max(dp(ISLAND_SMALL_W), island.getMeasuredWidth());
+                int targetH = Math.max(dp(ISLAND_SMALL_H), island.getMeasuredHeight());
+                animateIslandTo(targetW, targetH, 1f, fresh ? 460 : 340, false);
+
+                ui.removeCallbacks(hideBubbleRunnable);
+                ui.postDelayed(hideBubbleRunnable, 9000);
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private void setIslandContentAlpha(float a) {
+        if (island == null) return;
+        for (int i = 0; i < island.getChildCount(); i++) {
+            island.getChildAt(i).setAlpha(a);
+        }
+    }
+
+    /** 알약 크기를 부드럽게 바꾼다. hide=true면 작아진 뒤 제거한다 */
+    private void animateIslandTo(int targetW, int targetH, float contentAlpha,
+                                 long durationMs, boolean hide) {
+        if (island == null || islandLp == null) return;
+        if (islandAnimator != null) islandAnimator.cancel();
+        final int startW = islandLp.width;
+        final int startH = islandLp.height;
+        final float startAlpha = island.getChildCount() > 0
+                ? island.getChildAt(0).getAlpha() : 1f;
+        islandAnimator = ValueAnimator.ofFloat(0f, 1f);
+        islandAnimator.setDuration(durationMs);
+        // 커질 때는 살짝 튀는 느낌(다이나믹 아일랜드), 줄어들 때는 부드럽게
+        islandAnimator.setInterpolator(hide
+                ? new DecelerateInterpolator()
+                : new OvershootInterpolator(0.55f));
+        islandAnimator.addUpdateListener(anim -> {
+            if (island == null || islandLp == null) return;
+            float f = (Float) anim.getAnimatedValue();
+            islandLp.width = Math.round(startW + (targetW - startW) * f);
+            islandLp.height = Math.round(startH + (targetH - startH) * f);
+            island.setBackground(islandBackground(islandLp.height));
+            // 내용은 알약이 어느 정도 커진 뒤 나타난다 (줄어들 때는 먼저 사라짐)
+            float a = startAlpha + (contentAlpha - startAlpha)
+                    * Math.max(0f, Math.min(1f, hide ? f * 1.8f : (f - 0.25f) / 0.55f));
+            setIslandContentAlpha(a);
+            try { windowManager().updateViewLayout(island, islandLp); }
+            catch (Exception ignored) { }
+        });
+        islandAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+            private boolean cancelled = false;
+            @Override public void onAnimationCancel(android.animation.Animator a) {
+                cancelled = true;
+            }
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                if (hide && !cancelled) removeIsland();
+            }
+        });
+        islandAnimator.start();
+    }
+
+    private void removeIsland() {
+        try {
+            if (island != null && wm != null) wm.removeView(island);
+        } catch (Exception ignored) { }
+        island = null;
+        islandText = null;
+        islandEq = null;
+        islandAvatar = null;
+        islandLp = null;
+        islandAnimator = null;
+        stopIfIdle();
+    }
+
+    // ---------- 기존 만화 말풍선 (4.6) ----------
+
+    private void showClassicBubble(String text, boolean mine) {
         ui.post(() -> {
             try {
                 // 매번 새로 만든다 (아이콘/꼬리 방향이 mine에 따라 달라짐)
@@ -365,6 +560,10 @@ public class BubbleService extends Service {
                 if (bubble != null && wm != null) wm.removeView(bubble);
             } catch (Exception ignored) { }
             bubble = null;
+            if (island != null) {
+                // 다이나믹 아일랜드: 작게 줄어든 뒤 사라진다 (4.7)
+                animateIslandTo(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H), 0f, 320, true);
+            }
             stopIfIdle();
         });
     }
@@ -372,7 +571,7 @@ public class BubbleService extends Service {
     /** 동그라미도 말풍선도 없으면 서비스 종료 */
     private void stopIfIdle() {
         ui.postDelayed(() -> {
-            if (circleBox == null && bubble == null) stopSelf();
+            if (circleBox == null && bubble == null && island == null) stopSelf();
         }, 300);
     }
 
@@ -382,10 +581,20 @@ public class BubbleService extends Service {
         try {
             if (bubble != null && wm != null) wm.removeView(bubble);
         } catch (Exception ignored) { }
+        if (islandAnimator != null) islandAnimator.cancel();
+        try {
+            if (island != null && wm != null) wm.removeView(island);
+        } catch (Exception ignored) { }
         try {
             if (circleBox != null && wm != null) wm.removeView(circleBox);
         } catch (Exception ignored) { }
         bubble = null;
+        island = null;
+        islandText = null;
+        islandEq = null;
+        islandAvatar = null;
+        islandLp = null;
+        islandAnimator = null;
         circleBox = null;
         circle = null;
         circleEq = null;
