@@ -656,6 +656,9 @@ public class Lang {
         put("ko","lang_fixed","선택한 언어로 고정해서 들어요: %s");
         put("ko","duplicate_cmd","같은 명령을 방금 처리했어요. 잠시 뒤 다시 말씀해 주세요.");
         put("ko","already_running","아직 실행 중이에요. 끝나면 다시 말씀해 주세요.");
+        put("ko","relisten_blocked_bg","⚠️ 다른 앱에서는 팝업(작은 아이콘)이 켜져 있어야 계속 들을 수 있어요. KaiVoice 앱에서 팝업을 켜거나, 앱으로 돌아와 시작 버튼을 눌러주세요.");
+        put("ko","relisten_waiting","⚠️ 앞 명령이 오래 걸려서 듣기를 기다리고 있어요. 끝나면 바로 다시 들을게요.");
+        put("ko","relisten_reset","⚠️ 듣기가 오래 멈춰 있어 다시 시작했어요. 말씀해 주세요.");
         put("ko","media_only","🔇 지금은 영상·음악이 재생 중이라 미디어 명령(멈춰, 다음 곡 등)만 받아요. 다른 명령은 영상을 멈춘 뒤 말씀해 주세요.");
         put("ko","recog_error","⚠️ 음성 인식에 문제가 생겼어요. 다시 말씀해 주세요.");
         put("ko","recog_busy","⚠️ 음성 인식기가 바빠서 다시 준비하고 있어요. 잠시 뒤 말씀해 주세요.");
@@ -664,6 +667,9 @@ public class Lang {
         put("en","lang_fixed","Listening is fixed to your chosen language: %s");
         put("en","duplicate_cmd","I just handled that same command. Please say it again in a moment.");
         put("en","already_running","Still working on the last command. Please speak again when it finishes.");
+        put("en","relisten_blocked_bg","⚠️ To keep listening in other apps, the popup icon must be on. Turn it on in KaiVoice, or come back to the app and press start.");
+        put("en","relisten_waiting","⚠️ The previous command is taking long, so listening is waiting. It will resume as soon as it finishes.");
+        put("en","relisten_reset","⚠️ Listening was stuck for a long time, so I restarted it. Please speak.");
         put("en","media_only","🔇 Media is playing, so I only take media commands (pause, next track). For other commands, pause the video first.");
         put("en","recog_error","⚠️ Speech recognition hit a problem. Please say it again.");
         put("en","recog_busy","⚠️ The recognizer was busy, so I am resetting it. Please speak again in a moment.");

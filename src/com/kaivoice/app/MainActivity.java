@@ -190,6 +190,10 @@ public class MainActivity extends Activity {
     private final AtomicBoolean correcting = new AtomicBoolean(false);  // 4.8 후보 교정 중
     private volatile long lastMicUiAt = 0;
     private volatile int restartToken = 0;
+    // 7.0: 재청취 예약이 바쁨/배경 제한에 걸려 조용히 버려지지 않게
+    // 이유를 말풍선으로 알린 시각과 비전 선택 대화상자 표시 여부
+    private volatile long lastRelistenBubbleAt = 0;
+    private final AtomicBoolean visionDialogOpen = new AtomicBoolean(false);
     private final AtomicBoolean foreground = new AtomicBoolean(false);
     public static volatile MainActivity instance;
     // 인식기 자체 삐 소리를 잠깐 음소거로 억제할 때, 우리가 음소거한 스트림만 기억
@@ -2383,20 +2387,92 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 7.0: 명령 종류와 무관하게 실행 뒤 듣기 세션이 반드시 다시 시작되게 한다.
+     * 예전에는 재청취 예약 시점이나 실행 시점에 실행 중/교정 중/전사 중/
+     * 배경 제한 중 하나라도 걸리면 예약이 조용히 버려져, 한 번 실행한 뒤
+     * 다음 지시를 전혀 듣지 못하는 일이 있었다. 이제는 막힌 이유를 기록하고
+     * 1.5초 간격으로 계속 다시 시도한다. 오래 막히면 이유를 말풍선으로
+     * 알리고, 그래도 안 풀리면 걸린 플래그를 풀어 듣기를 되살린다.
+     * 사용자가 멈춰 둔 상태(listeningHalted)나 듣기 꺼짐에서는 되살리지 않는다.
+     */
     private void restartListening(long delayMs) {
-        if (listeningHalted() || !voiceMode.get() || running.get() || correcting.get()
-                || transcribing.get() || visionBusy.get()
-                || mediaPaused.get() || ttsSpeaking.get()) return;
-        if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
+        if (listeningHalted() || !voiceMode.get()) return;
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
         DiagLog.log("asr", "재청취 예약 delay=" + delayMs + "ms token=" + token
                 + " 재시작누적=" + asrRestartCount);
+        scheduleRelisten(token, delayMs, 0);
+    }
+
+    private void scheduleRelisten(final int token, long delayMs, final int attempt) {
         ui.postDelayed(() -> {
-            if (token != restartToken) return;
-            if (voiceMode.get() && !running.get() && !correcting.get()
-                    && !transcribing.get() && !visionBusy.get()
-                    && !listening.get() && !asrSessionActive.get()) listenOnce();
+            if (token != restartToken) return;   // 더 새 예약이 이어받음
+            if (listeningHalted() || !voiceMode.get()) return;   // 사용자가 끔
+            String blocked = relistenBlockedReason();
+            if (blocked == null) {
+                if (attempt > 0) {
+                    DiagLog.log("asr", "재청취 재시도 성공 attempt=" + attempt);
+                }
+                listenOnce();
+                return;
+            }
+            if (attempt == 0 || attempt % 10 == 0) {
+                DiagLog.log("asr", "재청취 대기 reason=" + blocked
+                        + " attempt=" + attempt + " fg=" + foreground.get());
+            }
+            long now = System.currentTimeMillis();
+            // 배경 제한(팝업 꺼짐 등)은 사용자가 바로 고칠 수 있게 빨리 알린다.
+            if ("background".equals(blocked) && attempt >= 2
+                    && now - lastRelistenBubbleAt > 60000) {
+                lastRelistenBubbleAt = now;
+                setEq(EqualizerView.WARN);
+                setStatus(t("relisten_blocked_bg"));
+                addBubble(t("relisten_blocked_bg"), false);
+            } else if (attempt == 40
+                    && now - lastRelistenBubbleAt > 60000) {
+                // 1분 넘게 실행/전사가 안 끝나면 조용히 죽지 않고 알린다.
+                lastRelistenBubbleAt = now;
+                setEq(EqualizerView.WARN);
+                setStatus(t("relisten_waiting"));
+                addBubble(t("relisten_waiting"), false);
+            }
+            if (attempt >= 200) {
+                // 5분 넘게 걸린 플래그는 죽은 것으로 보고 풀어 듣기를 되살린다.
+                DiagLog.log("asr", "재청취 강제 복원 reason=" + blocked
+                        + " attempt=" + attempt);
+                running.set(false);
+                correcting.set(false);
+                transcribing.set(false);
+                visionBusy.set(false);
+                visionDialogOpen.set(false);
+                mediaPaused.set(false);
+                ttsSpeaking.set(false);
+                listening.set(false);
+                asrSessionActive.set(false);
+                setEq(EqualizerView.WARN);
+                setStatus(t("relisten_reset"));
+                addBubble(t("relisten_reset"), false);
+                if (relistenBlockedReason() == null) listenOnce();
+                else scheduleRelisten(token, 1500, 0);
+                return;
+            }
+            scheduleRelisten(token, 1500, attempt + 1);
         }, delayMs);
+    }
+
+    /** 재청취를 막는 이유. 막는 것이 없으면 null (7.0) */
+    private String relistenBlockedReason() {
+        if (confirmLatch != null) return "confirm";
+        if (running.get()) return "running";
+        if (correcting.get()) return "correcting";
+        if (transcribing.get()) return "transcribing";
+        if (visionBusy.get() || visionDialogOpen.get()) return "vision";
+        if (mediaPaused.get()) return "mediaPaused";
+        if (ttsSpeaking.get()) return "tts";
+        if (gateRecording.get()) return "voiceGate";
+        if (listening.get() || asrSessionActive.get()) return "alreadyListening";
+        if (!foreground.get() && !backgroundListenAllowed()) return "background";
+        return null;
     }
 
     /**
@@ -2419,7 +2495,11 @@ public class MainActivity extends Activity {
             return;
         }
         // 배경에서는 듣기가 켜진 경우(팝업 초록)에만 듣는다 (확인 대답 듣기는 예외)
-        if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) return;
+        if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) {
+            DiagLog.log("asr", "배경 제한으로 인식기 시작 못 함, 재청취 예약으로 넘김");
+            restartListening(1000);   // 7.0: 조용히 죽지 않고 이유를 알린다
+            return;
+        }
         if (ttsSpeaking.get()) {           // 자기 목소리 에코 방지
             ui.postDelayed(this::maybeResumeListening, 500);
             return;
@@ -2725,7 +2805,11 @@ public class MainActivity extends Activity {
     private void listenOnceGemini() {
         if (listeningHalted() && confirmLatch == null) return;
         if (listening.get() || asrSessionActive.get() || transcribing.get()) return;
-        if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) return;
+        if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) {
+            DiagLog.log("rec", "배경 제한으로 녹음 시작 못 함, 재청취 예약으로 넘김");
+            restartListening(1000);   // 7.0: 조용히 죽지 않고 이유를 알린다
+            return;
+        }
         if (ttsSpeaking.get()) {           // 자기 목소리 에코 방지
             ui.postDelayed(this::maybeResumeListening, 500);
             return;
@@ -2817,6 +2901,12 @@ public class MainActivity extends Activity {
         if (r.error == GeminiRecorder.STOPPED) {
             finishListenMedia("stopped");
             setEq(EqualizerView.IDLE);
+            // 7.0: 명령 실행 중 중단된 경우에만 완료 경로가 재청취한다.
+            // 그 외(배경 전환 등)에는 여기서 다시 예약해 조용히 죽지 않게 한다.
+            if (voiceMode.get() && !listeningHalted() && !running.get()
+                    && confirmLatch == null) {
+                restartListening(800);
+            }
             return;
         }
         if (r.error == GeminiRecorder.MIC_ERROR) {
@@ -3325,6 +3415,7 @@ public class MainActivity extends Activity {
             appendLog("⏭ " + t("already_running"));
             setStatus(t("already_running"));
             addBubble(t("already_running"), false);
+            restartListening(1500);   // 7.0: 실행이 끝나면 반드시 다시 듣는다
             return;
         }
         // 빈 후보·중복 제거 (순서 유지), 점수도 같이 정리
@@ -3838,6 +3929,28 @@ public class MainActivity extends Activity {
     private int scrollDirection(String goal) {
         if (goal == null) return 0;
         String g = goal.toLowerCase(Locale.ROOT);
+        // 7.0: "아래로 내려", "내려", "아래로"처럼 짧게 말해도 스크롤 지시다.
+        // 예전에는 "내려줘"형만 인정해, 짧게 말하면 에이전트 루프의
+        // 스크롤 가드에 걸려 아무 작동도 하지 않았다.
+        String compact = g.replaceAll("[\\s\\p{Punct}]+", "");
+        boolean downShort = compact.contains("아래로내려")
+                || compact.contains("밑으로내려")
+                || compact.contains("아래로스크롤")
+                || compact.contains("스크롤내려")
+                || compact.contains("내려봐")
+                || compact.equals("내려") || compact.equals("아래로")
+                || compact.equals("밑으로") || compact.equals("스크롤")
+                || (compact.endsWith("내려") && compact.length() <= 20
+                    && !compact.contains("내려가"));
+        boolean upShort = compact.contains("위로올려")
+                || compact.contains("위로스크롤")
+                || compact.contains("스크롤올려")
+                || compact.contains("올려봐")
+                || compact.equals("올려") || compact.equals("위로")
+                || (compact.endsWith("올려") && compact.length() <= 20
+                    && !compact.contains("올려가"));
+        if (upShort && !downShort) return -1;
+        if (downShort) return 1;
         // 6.7: "아래로 내려가자" 같은 대화가 아니라 명시적 스크롤 지시만 인정한다.
         String[] down = {"아래로 내려줘", "아래로 내려주세요", "내려줘", "내려주세요",
                 "내려라", "밑으로 내려줘", "스크롤 내려줘", "스크롤해줘",
@@ -3988,17 +4101,25 @@ public class MainActivity extends Activity {
     }
 
     private void chooseVisionSource(String question, boolean edit) {
+        visionDialogOpen.set(true);   // 7.0: 대화상자 뒤에서 재청취하지 않게
         bringToFrontThen(() -> {
-            if (isFinishing()) return;
+            if (isFinishing()) { visionDialogOpen.set(false); return; }
             new AlertDialog.Builder(this)
                     .setTitle(t("vision_choose"))
                     .setItems(new CharSequence[] {
                             t("vision_choose_pick"), t("vision_choose_camera")},
                             (dialog, which) -> {
+                                visionDialogOpen.set(false);
                                 if (which == 0) startVisionPick(question, edit);
                                 else startVisionCamera(question, edit);
                             })
                     .setNegativeButton(t("vision_close"), (d, w) -> {
+                        visionDialogOpen.set(false);
+                        addBubble(t("vision_cancelled"), false);
+                        restartListening(600);
+                    })
+                    .setOnCancelListener(d -> {
+                        visionDialogOpen.set(false);
                         addBubble(t("vision_cancelled"), false);
                         restartListening(600);
                     })
@@ -4009,6 +4130,7 @@ public class MainActivity extends Activity {
     private void startVisionPick(String question, boolean edit) {
         if (!visionBusy.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
+            restartListening(1500);   // 7.0: 비전 작업이 끝나면 다시 듣는다
             return;
         }
         pendingVisionQuestion = question == null ? "" : question;
@@ -4029,6 +4151,7 @@ public class MainActivity extends Activity {
     private void startVisionCamera(String question, boolean edit) {
         if (!visionBusy.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
+            restartListening(1500);   // 7.0: 비전 작업이 끝나면 다시 듣는다
             return;
         }
         pendingVisionQuestion = question == null ? "" : question;
@@ -4076,6 +4199,7 @@ public class MainActivity extends Activity {
         }
         if (!visionBusy.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
+            restartListening(1500);   // 7.0: 비전 작업이 끝나면 다시 듣는다
             return;
         }
         setEq(EqualizerView.THINKING);
@@ -4286,11 +4410,13 @@ public class MainActivity extends Activity {
             setEq(EqualizerView.WARN);
             setStatus(t("need_a11y"));
             addBubble(t("need_a11y"), false);
+            restartListening(900);   // 7.0: 실패해도 다음 지시는 듣는다
             return;
         }
         if (!running.compareAndSet(false, true)) {
             finishListenMedia("scrollAlreadyRunning");
             addBubble(t("already_running"), false);
+            restartListening(1500);   // 7.0: 실행이 끝나면 다시 듣는다
             return;
         }
         boolean forward = scrollDirection(goal) > 0;
@@ -4321,10 +4447,10 @@ public class MainActivity extends Activity {
             finishListenMedia("scrollDone");   // 스크롤 후 한 번만 재개
             speak(msg);
             silentFails = 0;
-            if (voiceMode.get()) {
-                ui.postDelayed(() -> {
-                    if (!ttsSpeaking.get()) restartListening(300);
-                }, ttsEnabled() ? 6000 : 400);
+            // 7.0: 스크롤을 다시 말하면 또 한 번 내려야 하므로,
+            // 실행 뒤 듣기 세션을 반드시 다시 시작한다 (중복 차단 예외 유지).
+            if (voiceMode.get() && !listeningHalted()) {
+                restartListening(ttsEnabled() ? 1500 : 300);
             }
         }).start();
     }
@@ -4423,6 +4549,7 @@ public class MainActivity extends Activity {
             appendLog("⏭ " + t("already_running") + ": " + goal);
             setStatus(t("already_running"));
             addBubble(t("already_running"), false);
+            restartListening(1500);   // 7.0: 실행이 끝나면 다시 듣는다
             return;
         }
         stopRequested.set(false);
@@ -4462,10 +4589,9 @@ public class MainActivity extends Activity {
             silentFails = 0;
             if (pendingExplicitStart && !voiceMode.get()) {
                 ui.post(this::startVoiceModeExplicit);
-            } else if (voiceMode.get()) {
-                ui.postDelayed(() -> {
-                    if (!ttsSpeaking.get()) restartListening(300);
-                }, ttsEnabled() ? 6000 : 400);
+            } else if (voiceMode.get() && !listeningHalted()) {
+                // 7.0: 어떤 명령이든 끝나면 듣기 세션을 반드시 다시 시작한다.
+                restartListening(ttsEnabled() ? 1500 : 300);
             }
         }).start();
     }
