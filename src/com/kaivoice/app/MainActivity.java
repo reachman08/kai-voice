@@ -147,6 +147,9 @@ public class MainActivity extends Activity {
     private EqualizerView headerEq; // 헤더 로고 이퀄라이저 (같은 상태로 움직임)
     private Button micButton, stopButton;
     private EditText keyInput, commandInput;
+    private EditText groqKeyInput;
+    private TextView groqKeyStatusView;
+    private Button groqKeyDeleteButton;
     // 5.2: API 키 저장 상태를 분명히 보여주는 표시와 버튼
     private TextView keyStatusView;
     private Button keyTestButton, keyDeleteButton;
@@ -180,9 +183,11 @@ public class MainActivity extends Activity {
         prefs.edit().putBoolean("listening_halted", halted).apply();
     }
     private volatile boolean pendingExplicitStart = false;
-    // 5.1: 같은 명령 중복 처리 방지 (최근 명령과 시각)
-    private volatile String lastCommandNorm = "";
-    private volatile long lastCommandAt = 0;
+    // 8.3: 같은 명령 반복 실행 방지 강화. 최근 명령 몇 개를 12초
+    // 동안 기억하고 말투 차이를 같은 명령으로 본다 (CommandGuard).
+    private final CommandGuard commandGuard = new CommandGuard();
+    // 8.3: 한도 쿨다운 말풍선을 너무 자주 띄우지 않기 위한 시각
+    private volatile long lastQuotaBubbleAt = 0;
     // 6.7: 실행 전에 들은 명령 말풍선을 한 번만 보여주기 위한 기록
     private volatile String lastHeardBubbleNorm = "";
     private volatile long lastHeardBubbleAt = 0;
@@ -403,6 +408,15 @@ public class MainActivity extends Activity {
                     .apply();
         }
         instance = this;
+        // 8.3 모델 분산: 모델별 쿨다운을 복원한다. 한 모델만 막혀
+        // 있으면 다른 모델로 계속 동작한다.
+        GeminiClient.restoreCooldown(GeminiClient.MODEL_AGENT,
+                prefs.getLong("api_cooldown_until_agent",
+                        prefs.getLong("api_cooldown_until", 0L)),
+                prefs.getInt("api_cooldown_kind_agent", 429));
+        GeminiClient.restoreCooldown(GeminiClient.MODEL_TRANSCRIBE,
+                prefs.getLong("api_cooldown_until_transcribe", 0L),
+                prefs.getInt("api_cooldown_kind_transcribe", 429));
         DiagLog.init(this);
         installCrashLogger();
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -807,6 +821,47 @@ public class MainActivity extends Activity {
         TextView keyHint = label(t("key_hint"), 12, SUB, false);
         keyHint.setPadding(0, dp(8), 0, dp(4));
         setCard.addView(keyHint);
+
+        // 8.3 선택: Groq 키를 넣으면 Gemini 전사가 한도/서버 바쁨으로
+        // 막혔을 때 Groq Whisper로 전사한다. 안 넣으면 Gemini만 쓴다.
+        TextView groqLabel = label(t("groq_api_key"), 14, TEXT, true);
+        groqLabel.setPadding(0, dp(14), 0, 0);
+        setCard.addView(groqLabel);
+        groqKeyInput = new EditText(this);
+        groqKeyInput.setHint("gsk_…");
+        groqKeyInput.setTextSize(14);
+        groqKeyInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        groqKeyInput.setText(prefs.getString("groq_api_key", ""));
+        groqKeyInput.setBackground(rounded(Color.parseColor("#EEF2FF"), 12));
+        groqKeyInput.setPadding(dp(14), dp(14), dp(14), dp(14));
+        groqKeyInput.setLayoutParams(ilp);
+        setCard.addView(groqKeyInput);
+        groqKeyStatusView = label("", 15, TEXT, true);
+        groqKeyStatusView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        groqKeyStatusView.setBackground(
+                rounded(Color.parseColor("#EEF2FF"), 12));
+        LinearLayout.LayoutParams gslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        gslp.setMargins(0, dp(10), 0, 0);
+        groqKeyStatusView.setLayoutParams(gslp);
+        setCard.addView(groqKeyStatusView);
+        groqKeyInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence cs, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence cs, int a, int b, int c) { }
+            @Override public void afterTextChanged(Editable e) { refreshGroqKeyStatus(); }
+        });
+        Button saveGroqKey = primaryButton("💾  " + t("groq_save_key"), NAVY);
+        saveGroqKey.setOnClickListener(v -> saveGroqKey());
+        setCard.addView(saveGroqKey);
+        groqKeyDeleteButton = primaryButton(t("groq_delete_btn"), RED);
+        groqKeyDeleteButton.setOnClickListener(v -> deleteGroqKey());
+        setCard.addView(groqKeyDeleteButton);
+        refreshGroqKeyStatus();
+        TextView groqHint = label(t("groq_key_hint"), 12, SUB, false);
+        groqHint.setPadding(0, dp(8), 0, dp(4));
+        setCard.addView(groqHint);
         root.addView(setCard);
 
         // 소리 구분 보호 카드 (3.0): 영상·주변 소리 오인 방지
@@ -1363,7 +1418,13 @@ public class MainActivity extends Activity {
         boolean ok = prefs.edit()
                 .putString("api_key", key)
                 .putLong("api_key_saved_at", now)
+                .remove("api_cooldown_until")
+                .remove("api_cooldown_until_agent")
+                .remove("api_cooldown_until_transcribe")
+                .remove("api_cooldown_kind_agent")
+                .remove("api_cooldown_kind_transcribe")
                 .commit();
+        if (ok) GeminiClient.clearCooldown();   // 8.3: 새 키는 쿨다운 없음
         // 저장한 값을 다시 읽어 정말 들어갔는지 확인
         String reread = prefs.getString("api_key", "").trim();
         refreshKeyStatus();
@@ -1422,7 +1483,9 @@ public class MainActivity extends Activity {
                                 maskedKey(saved));
             } catch (Exception e) {
                 success = false;
-                String reason = e.getMessage();
+                String reason = GeminiClient.isQuotaError(e)
+                        ? quotaBubbleMessage() : e.getMessage();
+                if (GeminiClient.isQuotaError(e)) syncCooldownPref();
                 if (reason == null || reason.trim().isEmpty()
                         || e instanceof java.io.IOException) {
                     reason = t("key_test_netfail");
@@ -1462,6 +1525,107 @@ public class MainActivity extends Activity {
                     addBubble(t("key_deleted") + "\n" + t("key_not_saved"), false);
                     setStatus(t("key_deleted"));
                     appendLog(t("key_deleted"));
+                })
+                .setNegativeButton(t("no"), null)
+                .show();
+    }
+
+    // ---------- Groq 키 (8.3 선택 폴백) ----------
+
+    private String groqApiKey() {
+        return prefs.getString("groq_api_key", "").trim();
+    }
+
+    /** Groq 전사 폴백을 지금 쓸 수 있는지 (키 있음 + Groq 쿨다운 아님). */
+    private boolean groqFallbackAvailable() {
+        return !groqApiKey().isEmpty() && !GroqClient.cooldownActive();
+    }
+
+    private void refreshGroqKeyStatus() {
+        if (groqKeyStatusView == null) return;
+        String saved = groqApiKey();
+        String input = groqKeyInput == null ? ""
+                : groqKeyInput.getText().toString().trim();
+        final String text;
+        final int color;
+        final int bg;
+        if (saved.isEmpty()) {
+            text = t("groq_not_saved");
+            color = SUB;
+            bg = Color.parseColor("#F3F4F6");
+        } else if (!input.isEmpty() && !input.equals(saved)) {
+            text = String.format(Locale.getDefault(),
+                    t("groq_status_saved"), maskedKey(saved))
+                    + "\n" + t("key_unsaved_change");
+            color = Color.parseColor("#B45309");
+            bg = Color.parseColor("#FFFBEB");
+        } else {
+            text = String.format(Locale.getDefault(),
+                    t("groq_status_saved"), maskedKey(saved));
+            color = GREEN;
+            bg = Color.parseColor("#ECFDF5");
+        }
+        final boolean hasKey = !saved.isEmpty();
+        ui.post(() -> {
+            if (groqKeyStatusView == null) return;
+            groqKeyStatusView.setText(text);
+            groqKeyStatusView.setTextColor(color);
+            groqKeyStatusView.setBackground(rounded(bg, 12));
+            if (groqKeyDeleteButton != null) {
+                groqKeyDeleteButton.setEnabled(hasKey);
+                groqKeyDeleteButton.setAlpha(hasKey ? 1f : 0.45f);
+            }
+        });
+    }
+
+    private void saveGroqKey() {
+        String key = groqKeyInput == null ? ""
+                : groqKeyInput.getText().toString().trim();
+        if (key.isEmpty()) {
+            toast(t("key_empty_warn"));
+            addBubble(t("key_empty_warn"), false);
+            refreshGroqKeyStatus();
+            return;
+        }
+        boolean ok = prefs.edit().putString("groq_api_key", key).commit();
+        if (ok) GroqClient.clearCooldown();
+        String reread = groqApiKey();
+        refreshGroqKeyStatus();
+        if (ok && key.equals(reread)) {
+            String msg = t("groq_saved_ok") + "\n"
+                    + String.format(Locale.getDefault(),
+                            t("groq_status_saved"), maskedKey(key));
+            toast(t("groq_saved_ok"));
+            addBubble(msg, false);
+            setStatus(t("groq_saved_ok"));
+            appendLog(msg);
+        } else {
+            DiagLog.log("key", "Groq 키 저장 확인 실패 masked="
+                    + maskedKey(key));
+            toast(t("key_save_fail"));
+            addBubble(t("key_save_fail"), false);
+        }
+    }
+
+    private void deleteGroqKey() {
+        String saved = groqApiKey();
+        if (saved.isEmpty()) {
+            toast(t("groq_not_saved"));
+            refreshGroqKeyStatus();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(t("groq_delete_btn"))
+                .setMessage(String.format(Locale.getDefault(),
+                        t("key_delete_msg"), maskedKey(saved)))
+                .setPositiveButton(t("groq_delete_btn"), (d, w) -> {
+                    prefs.edit().remove("groq_api_key").commit();
+                    if (groqKeyInput != null) groqKeyInput.setText("");
+                    GroqClient.clearCooldown();
+                    refreshGroqKeyStatus();
+                    toast(t("groq_deleted"));
+                    addBubble(t("groq_deleted"), false);
+                    setStatus(t("groq_deleted"));
                 })
                 .setNegativeButton(t("no"), null)
                 .show();
@@ -2301,6 +2465,7 @@ public class MainActivity extends Activity {
 
     /** 시작 버튼/팝업 탭처럼 사용자가 직접 시작을 누른 경우에만 멈춤을 푼다 (5.1) */
     private void startVoiceModeExplicit() {
+        commandGuard.clear();   // 8.3: 직접 다시 시작하면 같은 명령도 새로 받는다
         pendingExplicitStart = true;
         setListeningHalted(false);
         prefs.edit().putBoolean("circle_dismissed", false).apply();
@@ -2359,6 +2524,7 @@ public class MainActivity extends Activity {
         ui.post(() -> micButton.setText(t("stop_btn")));
         setEq(EqualizerView.LISTENING);   // 초록색으로 시작 (5.3)
         setStatus(t("popup_on"));
+        if (GeminiClient.cooldownActive()) showQuotaBubble(false);
         startKeepAliveSafely();   // 다른 앱으로 나가도 듣기 유지 (5.3)
         restartListening(300);
     }
@@ -2559,7 +2725,14 @@ public class MainActivity extends Activity {
      * 설정에서 끄면 예전 SpeechRecognizer 경로(폴백)로 듣는다.
      */
     private void listenOnce() {
-        if (geminiAudio()) listenOnceGemini();
+        // 8.3 모델 분산: 모든 Gemini 모델이 쿨다운 중일 때만 기기 내
+        // 음성 인식으로 듣는다. Groq 키가 있으면 녹음해 Groq Whisper로
+        // 전사할 수 있으니 Gemini 녹음 경로를 유지한다.
+        if (GeminiClient.cooldownActive() && !groqFallbackAvailable()) {
+            DiagLog.log("asr", "쿨다운 중 기기 내 인식으로 듣기 remainingMs="
+                    + GeminiClient.cooldownRemainingMs());
+            listenOnceRecognizer();
+        } else if (geminiAudio()) listenOnceGemini();
         else listenOnceRecognizer();
     }
 
@@ -2882,6 +3055,10 @@ public class MainActivity extends Activity {
      * 대답 듣기도 같은 경로를 쓴다.
      */
     private void listenOnceGemini() {
+        if (GeminiClient.cooldownActive() && !groqFallbackAvailable()) {
+            listenOnceRecognizer();
+            return;
+        }
         if (listeningHalted() && confirmLatch == null) return;
         if (listening.get() || asrSessionActive.get() || transcribing.get()) return;
         if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) {
@@ -3090,9 +3267,14 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String text = null;
             String errorMsg = null;
+            boolean quotaError = false;
+            boolean busyError = false;
             boolean emptyRetried = false;
-            // 7.3: 전사 503 등 서버 일시 오류면 같은 녹음으로 재시도한다.
-            // 녹음을 버리고 다시 말하게 하지 않는다.
+            // 전사 재시도는 원래대로: 서버 오류면 같은 녹음으로
+            // 최대 두 번 더 (1.2초, 2.5초 간격). 8.3 모델 분산으로
+            // 한 모델이 429/503이면 다른 모델로 먼저 전환되고,
+            // 모든 모델이 막혔을 때만 여기로 온다. Groq 키가 있으면
+            // 재시도 대신 Groq Whisper 폴백으로 바로 넘어간다.
             for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 text = GeminiClient.transcribe(apiKey, wav,
@@ -3104,7 +3286,8 @@ public class MainActivity extends Activity {
                 // 비면, 같은 녹음으로 한 번 더 강하게 전사한다.
                 if ((text == null || text.trim().isEmpty())
                         && !pauseProbe && r.ownerEvidence
-                        && r.speechMs >= 400) {
+                        && r.speechMs >= 400
+                        && !GeminiClient.cooldownActive()) {
                     emptyRetried = true;
                     DiagLog.log("rec", "빈 전사 재시도 speechMs=" + r.speechMs
                             + " maxRms=" + String.format(Locale.US, "%.4f", r.maxRms)
@@ -3118,9 +3301,11 @@ public class MainActivity extends Activity {
                             + " wavBytes=" + r.wavBytes
                             + " wavOk=" + r.wavOk
                             + " durationMs=" + r.durationMs);
-                    // 7.6: 그래도 비면 다른 설정(단순 요청)으로 한 번 더.
+                    // 7.6: 그래도 비면 시스템 지시 없는 다른 설정으로
+                    // 한 번 더 전사한다 (확인 대답 듣기는 제외).
                     if ((text == null || text.trim().isEmpty())
-                            && !confirming) {
+                            && !confirming
+                            && !GeminiClient.cooldownActive()) {
                         text = GeminiClient.transcribeFallbackSettings(
                                 apiKey, wav,
                                 Lang.englishNameFor(langTag()),
@@ -3133,11 +3318,18 @@ public class MainActivity extends Activity {
                 break;
             } catch (Exception e) {
                 errorMsg = e.getMessage() != null ? e.getMessage() : t("recog_error");
-                boolean retryable = errorMsg.contains("503")
-                        || errorMsg.contains("500") || errorMsg.contains("502")
-                        || errorMsg.contains("504")
+                quotaError = GeminiClient.isQuotaError(e);
+                busyError = GeminiClient.isServerBusyError(e)
                         || errorMsg.contains("서버가 잠시 바빠요");
-                if (!retryable || attempt >= 2) break;
+                int code = e instanceof GeminiClient.ApiException
+                        ? ((GeminiClient.ApiException) e).code : 0;
+                boolean retryable = code == 500 || code == 502
+                        || code == 503 || code == 504 || busyError;
+                // Groq 폴백이 가능하면 재시도 기다리지 않고 바로 넘긴다.
+                if (quotaError || busyError) {
+                    if (groqFallbackAvailable()) break;
+                }
+                if (quotaError || !retryable || attempt >= 2) break;
                 DiagLog.log("rec", "전사 서버 오류 같은 녹음 재시도 attempt="
                         + (attempt + 1) + " error=" + errorMsg);
                 appendLog("🔁 AI 서버가 바빠서 같은 녹음으로 다시 들어요…");
@@ -3145,6 +3337,36 @@ public class MainActivity extends Activity {
                 catch (InterruptedException ignored) { break; }
             }
             }
+            // 8.3 Groq 폴백: Gemini 모든 모델이 한도/서버 바쁨으로
+            // 막혔고 Groq 키가 있으면 같은 녹음을 Whisper로 전사한다.
+            if (errorMsg != null && (quotaError || busyError)
+                    && groqFallbackAvailable()) {
+                try {
+                    String iso = Lang.isExplicit(langTag())
+                            ? Lang.effectiveTag(langTag()).split("-")[0]
+                            : null;
+                    String hint = null;
+                    if (!pauseProbe && "ko".equals(iso)) {
+                        hint = confirming
+                                ? "예, 아니오, 네, 아니요"
+                                : "유튜브 열어줘, 아래로 두번 내려, 일시정지, "
+                                    + "재생해줘, 홈 화면으로 가, 유튜브 닫아줘, "
+                                    + "뒤로 가기, 스킵 버튼 눌러줘, 검색창";
+                    }
+                    DiagLog.log("groq", "Gemini 막혀 Groq Whisper 폴백 "
+                            + "quota=" + quotaError + " busy=" + busyError);
+                    String groqText = GroqClient.transcribe(
+                            groqApiKey(), wav, iso, hint);
+                    text = groqText;
+                    errorMsg = null;
+                    quotaError = false;
+                    busyError = false;
+                    appendLog("🎙 Groq로 알아들었어요: " + groqText);
+                } catch (Exception ge) {
+                    DiagLog.log("groq", "폴백 실패: " + ge.getMessage());
+                }
+            }
+            syncCooldownPref();
             transcribing.set(false);
             // 전사하는 동안 사용자가 멈췄으면(팝업 끄기/종료) 실행하지 않는다
             if (confirming && confirmLatch == null) {
@@ -3162,6 +3384,20 @@ public class MainActivity extends Activity {
                     + " ownerEvidence=" + r.ownerEvidence
                     + " text=" + (text == null ? "(오류)" : text)
                     + (errorMsg != null ? " error=" + errorMsg : ""));
+            if (errorMsg != null && quotaError) {
+                // 8.3: 한도 초과면 재시도하지 않는다. 남은 시간을
+                // 말풍선으로 알리고, 기기 내 인식으로 간단한 로컬
+                // 명령만 받는 상태로 넘어간다 (listenOnce가 라우팅).
+                finishListenMedia("transcribeQuota");
+                transcribeFails = 0;
+                showQuotaBubble(true);
+                if (confirmLatch != null) restartListeningForConfirm();
+                else if (voiceMode.get() && !running.get()
+                        && !listeningHalted()) {
+                    restartListening(800);
+                }
+                return;
+            }
             if (errorMsg != null) {
                 finishListenMedia("transcribeError");
                 transcribeFails++;
@@ -3684,6 +3920,20 @@ public class MainActivity extends Activity {
             appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + text);
             showHeardBubbleOnce(text);
         }
+        // 8.3: 한도 쿨다운 중에는 기기 내 인식으로 들은 간단한 로컬
+        // 명령(일시정지·스크롤·홈·닫기)만 처리한다. 그 밖의 명령은
+        // API를 부르지 않고 남은 시간을 말풍선으로 알린다.
+        if (GeminiClient.cooldownActive()) {
+            if (handleCooldownLocalCommand(text, false)) return;
+            blockQuotaCommand(text);
+            return;
+        }
+        // 8.3: 중복 검사는 진입점에서 한 번만. 아래 로컬/미디어/
+        // 에이전트 경로가 같은 명령을 다시 검사해 스스로 막지 않게 한다.
+        if (isDuplicateCommand(text)) {
+            voiceGatePassed.set(false);
+            return;
+        }
         // 7.9: 닫기/뒤로 가기는 검색·에이전트보다 먼저 로컬 1회 실행.
         if (isCloseAppGoal(text) || isBackGoal(text)) {
             if (handleCloseOrBackGoal(text)) return;
@@ -3703,11 +3953,6 @@ public class MainActivity extends Activity {
         }
         int mediaCmd = MediaControl.parse(text);
         if (mediaCmd != MediaControl.NONE) {
-            if (isDuplicateCommand(text)) {
-                voiceGatePassed.set(false);
-                finishListenMedia("duplicateMedia");
-                return;
-            }
             silentFails = 0;
             voiceGatePassed.set(false);
             handleMediaCommand(text, mediaCmd);
@@ -3758,6 +4003,7 @@ public class MainActivity extends Activity {
                             + " candidates=" + texts.size() + " " + sessionMicSummary());
                     setStatus(t("noisy_rescue_status"));
                 } else {
+                    commandGuard.remove(text);   // 8.3: 실행 안 됐으니 다시 말하면 받는다
                     blockHeardCommand(text,
                             String.format(Locale.getDefault(),
                                     t("heard_not_executed"), text),
@@ -3773,8 +4019,10 @@ public class MainActivity extends Activity {
         voiceGatePassed.set(false);   // 다음 명령은 목소리 확인부터 다시
         // 4.8: 후보가 여럿이거나 신뢰도가 낮으면 AI가 문맥으로 교정 (기본 켜짐).
         // 미디어/종료/예아니오는 위에서 바로 처리해 빠르게 반응한다.
+        // 8.3: 모든 모델이 쿨다운 중일 때만 교정하지 않는다.
         String apiKey = prefs.getString("api_key", "").trim();
         boolean needCorrect = !apiKey.isEmpty()
+                && !GeminiClient.cooldownActive()
                 && (noiseSuspect
                     || (asrCorrect()
                         && (texts.size() > 1 || (confidence >= 0 && confidence < 0.75f))));
@@ -3793,38 +4041,180 @@ public class MainActivity extends Activity {
 
     /**
      * 같은 명령이 짧은 시간에 또 들어오면 중복 실행으로 보고 막는다.
-     * 6.7: 영상 대사/에코가 같은 명령을 반복 실행하지 않게 6초로 늘렸다.
-     * 순수 스크롤은 사용자가 다시 말할 때마다 한 번씩 내려야 하므로 예외다.
+     * 8.3: 최근 명령 몇 개를 12초 동안 기억하고, 말투 차이
+     * ("유튜브 열어줘"/"유튜브 열어")도 같은 명령으로 본다.
+     * 일시정지·스크롤·뒤로 가기·종료는 다시 말할 때마다 한 번씩
+     * 더 해야 하므로 예외다. 검사는 진입점에서 한 번만 한다.
      */
     private boolean isDuplicateCommand(String text) {
-        // 6.8: 일시정지는 다시 말하면 또 멈춰야 하므로 중복으로 막지 않는다.
-        // 첫 번째가 안 먹었을 때 두 번째가 막히면 안 된다.
-        if (MediaControl.isPausePriority(text)) {
-            lastCommandNorm = normalizeCommand(text);
-            lastCommandAt = System.currentTimeMillis();
-            return false;
+        boolean exempt = MediaControl.isPausePriority(text)
+                || isPureScrollGoal(text) || isBackGoal(text)
+                || Lang.isStopWord(text);
+        boolean blocked = commandGuard.checkAndRecord(
+                text, System.currentTimeMillis(), exempt);
+        if (!blocked) return false;
+        finishListenMedia("duplicateCommand");
+        appendLog("⏭ " + t("duplicate_cmd") + ": " + text);
+        setStatus(t("duplicate_cmd"));
+        addBubble(t("duplicate_cmd"), false);
+        DiagLog.log("voice", "중복 명령 차단: " + text);
+        if (voiceMode.get() && !running.get()) restartListening(1000);
+        return true;
+    }
+
+    // ---------- 8.3 무료 한도 쿨다운 ----------
+
+    /** 남은 쿨다운 시간을 선택 언어로: "45초" / "2분 10초" (올림). */
+    private String quotaRemainingText() {
+        long sec = Math.max(1L,
+                (GeminiClient.cooldownRemainingMs() + 999L) / 1000L);
+        if (sec < 60L) {
+            return String.format(Locale.getDefault(), t("quota_sec"), sec);
         }
-        // 6.1: "내려줘"를 다시 말하면 한 번 더 내려야 하므로 중복으로 막지 않는다
-        if (isPureScrollGoal(text)) {
-            lastCommandNorm = normalizeCommand(text);
-            lastCommandAt = System.currentTimeMillis();
-            return false;
+        long min = sec / 60L;
+        long rest = sec % 60L;
+        if (rest == 0L) {
+            return String.format(Locale.getDefault(), t("quota_min"), min);
         }
-        String norm = normalizeCommand(text);
+        return String.format(Locale.getDefault(),
+                t("quota_min_sec"), min, rest);
+    }
+
+    private String quotaBubbleMessage() {
+        String key = GeminiClient.cooldownKind() == 503
+                ? "busy_cooldown" : "quota_cooldown";
+        return String.format(Locale.getDefault(),
+                t(key), quotaRemainingText());
+    }
+
+    /** 모델별 쿨다운을 저장해 앱을 다시 켜도 그대로 이어지게 한다. */
+    private void syncCooldownPref() {
+        prefs.edit()
+                .putLong("api_cooldown_until_agent",
+                        GeminiClient.cooldownUntilMs(
+                                GeminiClient.MODEL_AGENT))
+                .putInt("api_cooldown_kind_agent",
+                        GeminiClient.cooldownKindOf(
+                                GeminiClient.MODEL_AGENT))
+                .putLong("api_cooldown_until_transcribe",
+                        GeminiClient.cooldownUntilMs(
+                                GeminiClient.MODEL_TRANSCRIBE))
+                .putInt("api_cooldown_kind_transcribe",
+                        GeminiClient.cooldownKindOf(
+                                GeminiClient.MODEL_TRANSCRIBE))
+                .apply();
+    }
+
+    /**
+     * 한도 쿨다운 말풍선. 남은 시간을 보여준다.
+     * force=false면 10초에 한 번만 띄워 말풍선이 반복되지 않게 한다.
+     */
+    private void showQuotaBubble(boolean force) {
+        syncCooldownPref();
         long now = System.currentTimeMillis();
-        if (!norm.isEmpty() && norm.equals(lastCommandNorm)
-                && now - lastCommandAt < 6000) {
-            finishListenMedia("duplicateCommand");
-            appendLog("⏭ " + t("duplicate_cmd") + ": " + text);
-            setStatus(t("duplicate_cmd"));
-            addBubble(t("duplicate_cmd"), false);
-            DiagLog.log("voice", "중복 명령 차단: " + text);
-            if (voiceMode.get() && !running.get()) restartListening(1000);
+        if (!force && now - lastQuotaBubbleAt < 10000L) return;
+        lastQuotaBubbleAt = now;
+        String msg = quotaBubbleMessage();
+        setEq(EqualizerView.WARN);
+        setStatus(msg);
+        appendLog("⏳ " + msg);
+        addBubble(msg, false);
+        DiagLog.log("gemini", "쿨다운 말풍선 remainingMs="
+                + GeminiClient.cooldownRemainingMs());
+    }
+
+    /** 쿨다운 중 API가 필요한 명령: 실행하지 않고 남은 시간을 알린다. */
+    private void blockQuotaCommand(String text) {
+        finishListenMedia("quotaCooldown");
+        voiceGatePassed.set(false);
+        DiagLog.log("gemini", "쿨다운 중 명령 차단: " + text
+                + " remainingMs=" + GeminiClient.cooldownRemainingMs());
+        showQuotaBubble(false);
+        if (voiceMode.get() && !running.get() && !listeningHalted()) {
+            restartListening(800);
+        }
+    }
+
+    /** 시스템 홈 이동 지시인지 ("홈으로 가", "홈 화면으로 가"). */
+    private boolean isSystemHomeGoal(String goal) {
+        if (goal == null || isQuotedMention(goal)) return false;
+        String c = compactGoal(goal);
+        return c.equals("홈으로가") || c.equals("홈화면으로가")
+                || c.equals("홈으로") || c.equals("홈화면")
+                || c.equals("홈으로가줘") || c.equals("홈화면으로가줘")
+                || c.equals("메인화면으로가") || c.equals("gohome")
+                || c.equals("homescreen") || c.equals("ホームに戻って");
+    }
+
+    /** 시스템 홈으로 로컬 이동 (재생 중이면 한 번 멈추고 나간다). */
+    private boolean handleSystemHomeGoal(String goal) {
+        if (!isSystemHomeGoal(goal)) return false;
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        currentGoal = goal;
+        showHeardBubbleOnce(goal);
+        saveHistory(goal);
+        silentFails = 0;
+        voiceGatePassed.set(false);
+        mediaSuppressAutoResume = true;
+        clearYouTubePausedHold("systemHomeGoal");
+        requestPauseOnce("systemHomeGoal", true, (paused, already) -> {
+            boolean ok = svc != null && svc.pressHome();
+            String msg = ok ? "홈 화면으로 갔어요."
+                    : "홈으로 가지 못했어요. 화면 조작(접근성)을 확인해 주세요.";
+            DiagLog.log("control", "시스템 홈 로컬 실행 ok=" + ok
+                    + " goal=" + goal);
+            appendLog((ok ? "🏠 " : "❌ ") + msg);
+            setStatus(msg);
+            addBubble(msg, false);
+            finishListenMedia("systemHomeGoal");
+            speak(msg);
+            if (voiceMode.get() && !listeningHalted()) {
+                restartListening(900);
+            }
+        });
+        return true;
+    }
+
+    /**
+     * 8.3: 쿨다운 중 기기 내 음성 인식으로 처리할 수 있는 간단한
+     * 로컬 명령인지 실행까지 한다. 일시정지·스크롤·홈·닫기
+     * (+뒤로 가기·종료)만 허용하고, 그 밖은 false를 돌려준다.
+     * alreadyRecorded=true면 중복 검사를 이미 한 명령이라 다시
+     * 검사하지 않는다 (교정 실패 후 원문 실행 경로).
+     */
+    private boolean handleCooldownLocalCommand(String text,
+                                               boolean alreadyRecorded) {
+        if (Lang.isStopWord(text)) {
+            showHeardBubbleOnce(text);
+            stopVoiceMode();
             return true;
         }
-        lastCommandNorm = norm;
-        lastCommandAt = now;
-        return false;
+        if (MediaControl.isPausePriority(text)) {
+            executePriorityPause(text, "quotaLocalPause");
+            return true;
+        }
+        boolean local = isCloseAppGoal(text) || isBackGoal(text)
+                || isPureScrollGoal(text) || isYouTubeHomeGoal(text)
+                || isSystemHomeGoal(text);
+        if (!local) return false;
+        if (!alreadyRecorded && isDuplicateCommand(text)) return true;
+        silentFails = 0;
+        voiceGatePassed.set(false);
+        showHeardBubbleOnce(text);
+        if (isCloseAppGoal(text) || isBackGoal(text)) {
+            return handleCloseOrBackGoal(text);
+        }
+        if (isPureScrollGoal(text)) {
+            handleScrollCommand(text, true);
+            return true;
+        }
+        if (isYouTubeHomeGoal(text)) {
+            if (handleYouTubeHomeGoal(text)) return true;
+            // 홈 탭을 못 찾으면 쿨다운 중에는 에이전트로 넘기지 않는다.
+            blockQuotaCommand(text);
+            return true;
+        }
+        return handleSystemHomeGoal(text);
     }
 
     /**
@@ -4326,12 +4716,18 @@ public class MainActivity extends Activity {
     }
 
     private void dispatchCommand(String text) {
+        // 8.3: 쿨다운 중에는 로컬 명령만. 중복 검사는 진입점에서
+        // 이미 했으므로 여기서 다시 검사하지 않는다.
+        if (GeminiClient.cooldownActive()) {
+            if (handleCooldownLocalCommand(text, true)) return;
+            blockQuotaCommand(text);
+            return;
+        }
         // 7.9: 제어 명령 우선. 검색은 맨 뒤.
         if (handleCloseOrBackGoal(text)) return;
         if (handleSkipGoal(text)) return;
         if (handleCenterVideoGoal(text)) return;
         if (handleSearchGoal(text)) return;
-        if (isDuplicateCommand(text)) return;
         boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
                 && PilotAccessibilityService.instance != null;
         if (guardConfirm() && ready && !running.get()) {
@@ -4355,6 +4751,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String corrected = fallback;
             boolean correctionEmpty = false;
+            boolean quotaError = false;
             try {
                 boolean strict = Lang.isExplicit(langTag());
                 String detectedName = strict || detectedLangTag == null
@@ -4369,8 +4766,12 @@ public class MainActivity extends Activity {
                     corrected = out.trim();
                 }
             } catch (Exception e) {
+                quotaError = GeminiClient.isQuotaError(e);
                 // 교정 실패 시에도 증거와 명확한 지시를 통과한 원문만 실행한다.
-                appendLog("✏️ 후보 교정 실패, 명확히 들은 명령만 실행해요.");
+                // 단, 한도 초과면 원문이 로컬 명령일 때만 실행한다 (8.3).
+                if (!quotaError) {
+                    appendLog("✏️ 후보 교정 실패, 명확히 들은 명령만 실행해요.");
+                }
             }
             correcting.set(false);
             if (!voiceMode.get() || listeningHalted()) {
@@ -4378,7 +4779,20 @@ public class MainActivity extends Activity {
                 addBubble(t("popup_off"), false);
                 return;
             }
+            if (quotaError) {
+                // 8.3: 교정에서 한도를 만나면 재시도하지 않는다.
+                // 원문이 간단한 로컬 명령이면 그것만 실행하고,
+                // 아니면 남은 시간을 알리고 멈춘다.
+                ui.post(() -> {
+                    showQuotaBubble(true);
+                    if (!handleCooldownLocalCommand(fallback, true)) {
+                        blockQuotaCommand(fallback);
+                    }
+                });
+                return;
+            }
             if (correctionEmpty) {
+                commandGuard.remove(fallback);
                 ui.post(() -> blockHeardCommand(fallback,
                         String.format(Locale.getDefault(),
                                 t("heard_not_executed"), fallback),
@@ -4403,6 +4817,13 @@ public class MainActivity extends Activity {
                     appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + goal);
                 }
                 showHeardBubbleOnce(goal);
+                // 8.3: 교정 결과가 원문과 다른 명령이면 중복 검사를
+                // 한 번 더 한다. 원문은 진입점에서 이미 검사했다.
+                if (!CommandGuard.canonical(goal)
+                        .equals(CommandGuard.canonical(fallback))
+                        && isDuplicateCommand(goal)) {
+                    return;
+                }
                 if (MediaControl.isPausePriority(goal)) {
                     handleMediaCommand(goal, MediaControl.PAUSE);
                     return;
@@ -4414,9 +4835,7 @@ public class MainActivity extends Activity {
                 if (handleCenterVideoGoal(goal)) return;
                 int mediaCmd = MediaControl.parse(goal);
                 if (mediaCmd != MediaControl.NONE) {
-                    if (!isDuplicateCommand(goal)) {
-                        handleMediaCommand(goal, mediaCmd);
-                    }
+                    handleMediaCommand(goal, mediaCmd);
                 } else if (Lang.isStopWord(goal)) {
                     stopVoiceMode();
                 } else {
@@ -4458,7 +4877,7 @@ public class MainActivity extends Activity {
             if (answered && Boolean.TRUE.equals(confirmAnswer)) {
                 ui.post(() -> runCommand(goal, true, false));
             } else {
-                lastCommandNorm = "";
+                commandGuard.clear();
                 finishListenMedia("confirmNo");
                 addBubble(t("no"), false);
                 restartListening(400);
@@ -4499,6 +4918,11 @@ public class MainActivity extends Activity {
 
     private void runCommand(String goal) {
         // 글자로 직접 입력한 명령은 사용자의 명시적 지시다.
+        if (GeminiClient.cooldownActive()) {
+            if (handleCooldownLocalCommand(goal, false)) return;
+            blockQuotaCommand(goal);
+            return;
+        }
         if (isDuplicateCommand(goal)) return;
         showHeardBubbleOnce(goal);
         if (handleCloseOrBackGoal(goal)) return;
@@ -5019,9 +5443,15 @@ public class MainActivity extends Activity {
                 if (scaled != bitmap && !scaled.isRecycled()) scaled.recycle();
             } catch (Exception e) {
                 ok = false;
-                answer = e.getMessage() == null
-                        ? "사진 분석에 실패했어요. 인터넷과 API 키를 확인해 주세요."
-                        : e.getMessage();
+                if (GeminiClient.isQuotaError(e)) {
+                    syncCooldownPref();
+                    answer = quotaBubbleMessage();
+                    lastQuotaBubbleAt = System.currentTimeMillis();
+                } else {
+                    answer = e.getMessage() == null
+                            ? "사진 분석에 실패했어요. 인터넷과 API 키를 확인해 주세요."
+                            : e.getMessage();
+                }
                 DiagLog.log("vision", "분석 실패: " + answer);
             } finally {
                 if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
@@ -5308,6 +5738,17 @@ public class MainActivity extends Activity {
         } else if (handleYouTubeHomeGoal(goal)) return;
         // 7.2: 확인/글자 경로로 와도 가운데 영상은 로컬로 연다.
         if (handleCenterVideoGoal(goal)) return;
+        // 8.3: 모든 모델 쿨다운 중에는 비전/에이전트 API를 부르지 않는다.
+        // 스크롤·검색 같은 로컬 동작만 아래에서 처리한다.
+        if (GeminiClient.cooldownActive()) {
+            if (isPureScrollGoal(goal)) {
+                handleScrollCommand(goal, bubbleShown);
+                return;
+            }
+            if (handleSearchGoal(goal)) return;
+            blockQuotaCommand(goal);
+            return;
+        }
         // 6.6: 사진/화면 비전과 감성 편집은 접근성 루프보다 먼저 처리한다.
         // 사진 분석은 접근성이 없어도 되고, 화면 캡처만 접근성이 필요하다.
         if (handleVisionGoal(goal, bubbleShown)) return;
@@ -5318,7 +5759,7 @@ public class MainActivity extends Activity {
         String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
             setEq(EqualizerView.WARN);
-            lastCommandNorm = "";   // 준비 후 같은 명령을 다시 말하면 실행되게 (5.3)
+            commandGuard.clear();   // 준비 후 같은 명령을 다시 말하면 실행되게 (5.3)
             setStatus(t("need_key"));
             addBubble(t("need_key") + "\n" + t("popup_off"), false);
             stopVoiceMode();   // 준비 안 됐으면 혼자 계속 말하지 않고 멈춤 (빨간 팝업)
@@ -5326,7 +5767,7 @@ public class MainActivity extends Activity {
         }
         if (PilotAccessibilityService.instance == null) {
             setEq(EqualizerView.WARN);
-            lastCommandNorm = "";
+            commandGuard.clear();
             boolean enabled = accessibilityEnabledInSettings();
             DiagLog.log("run", "접근성 인스턴스 없음 enabledInSettings=" + enabled);
             String msg = enabled ? t("a11y_not_bound") : t("need_a11y");
@@ -5361,9 +5802,19 @@ public class MainActivity extends Activity {
             try {
                 result = agentLoop(apiKey, goal, explicitInput);
             } catch (Exception e) {
-                result = e.getMessage() != null ? e.getMessage() : t("not_heard");
+                // 8.3: 한도 초과면 재시도 없이 남은 시간을 보여주고,
+                // 다음 듣기는 기기 내 인식 로컬 명령만 받는다.
+                if (GeminiClient.isQuotaError(e)) {
+                    syncCooldownPref();
+                    result = quotaBubbleMessage();
+                    lastQuotaBubbleAt = System.currentTimeMillis();
+                } else {
+                    result = e.getMessage() != null ? e.getMessage()
+                            : t("not_heard");
+                }
                 appendLog("❌ " + result);
             }
+            syncCooldownPref();   // 8.3 모델별 쿨다운 저장
             final String finalResult = result;
             running.set(false);
             ui.post(() -> {
@@ -5393,7 +5844,7 @@ public class MainActivity extends Activity {
         StringBuilder history = new StringBuilder();
         String langName = Lang.englishNameFor(langTag());
         // 5.1 반복 방지: 같은 동작을 화면 변화 없이 되풀이하거나, wait/실패가
-        // 이어지면 20번까지 끌지 않고 이유를 말풍선으로 보여주며 멈춘다.
+        // 이어지면 길게 끌지 않고 이유를 말풍선으로 보여주며 멈춘다.
         String lastSignature = "";
         int lastScreenHash = 0;
         int repeatCount = 0;
@@ -5419,7 +5870,6 @@ public class MainActivity extends Activity {
             }
             PilotAccessibilityService svc = PilotAccessibilityService.instance;
             if (svc == null) return t("need_a11y");
-
             setStatus(t("thinking") + " (" + step + ")");
             String screen = svc.dumpScreen();
             JSONObject action = GeminiClient.nextAction(
@@ -5513,11 +5963,13 @@ public class MainActivity extends Activity {
             lastReason = reason;
             if (action.optBoolean("_invalid", false)) {
                 invalidCount++;
-                history.append(step).append(":AI답이해실패; ");
                 if (invalidCount >= 2) {
+                    DiagLog.log("agent", "AI 답 이해 실패로 중단 goal=" + goal);
                     return "❌ AI 답을 이해하지 못해서 실행을 멈췄어요. "
                             + "조금 뒤 다시 말씀해 주세요.";
                 }
+                history.append(step).append(":invalid (JSON 동작 하나로만 "
+                        + "다시 답해); ");
                 Thread.sleep(600);
                 continue;
             }
@@ -5552,8 +6004,7 @@ public class MainActivity extends Activity {
 
             if ("done".equals(type)) {
                 // 7.3: 아무 동작도 안 했는데 완료라고 하면 완료 말풍선을
-                // 띄우지 않는다. 한 번은 실제로 실행하라고 되돌리고,
-                // 또 그러면 실패 이유를 보여준다.
+                // 띄우지 않는다. 한 번 다시 묻고, 또 그러면 실패로 알린다.
                 if (executedOkCount == 0) {
                     emptyDoneCount++;
                     DiagLog.log("agent", "동작 없는 done 차단 count="
@@ -5562,9 +6013,8 @@ public class MainActivity extends Activity {
                         return "❌ 실제로 동작하지 못해서 완료하지 않았어요. "
                                 + "앱 화면을 열어 둔 채 다시 말씀해 주세요.";
                     }
-                    history.append(step).append(":done (차단됨: 아직 아무 "
-                            + "동작도 실행하지 않았다. done 하지 말고 목표를 "
-                            + "실제로 실행하는 동작을 골라라); ");
+                    history.append(" (차단됨: 아직 아무 동작도 하지 않았어. "
+                            + "목표를 실제로 실행하거나 fail 해); ");
                     Thread.sleep(300);
                     continue;
                 }
@@ -5578,9 +6028,8 @@ public class MainActivity extends Activity {
                         return "❌ 영상을 눌렀지만 재생이 시작되지 않았어요. "
                                 + "다시 말씀해 주세요.";
                     }
-                    history.append(step).append(":done (차단됨: 재생 지시인데 "
-                            + "아직 재생 중이 아니다. 가운데 영상을 눌러 "
-                            + "재생을 시작해라); ");
+                    history.append(" (차단됨: 아직 재생이 시작되지 않았어. "
+                            + "영상을 눌러 재생하거나 fail 해); ");
                     Thread.sleep(300);
                     continue;
                 }

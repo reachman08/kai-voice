@@ -775,6 +775,62 @@ public class Lang {
         put("my","scroll_down_done_n","%d ကြိမ် အောက်သို့ ဆွဲချပြီးပါပြီ။");
         put("my","scroll_up_done_n","%d ကြိမ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။");
 
+        // 8.3: 무료 한도 쿨다운 (남은 시간 + 로컬 명령만 가능)
+        put("ko","quota_cooldown","⏳ 무료 사용 한도를 잠시 넘었어요. 약 %s 뒤 다시 돼요. 그 동안은 일시정지·스크롤·홈·닫기만 돼요.");
+        put("ko","quota_sec","%d초");
+        put("ko","quota_min","%d분");
+        put("ko","quota_min_sec","%d분 %d초");
+        put("en","quota_cooldown","⏳ The free usage limit was hit for a moment. It works again in about %s. Until then only pause, scroll, home and close work.");
+        put("en","quota_sec","%d sec");
+        put("en","quota_min","%d min");
+        put("en","quota_min_sec","%d min %d sec");
+        put("ja","quota_cooldown","⏳ 無料の使用上限に一時的に達しました。約%s後にまた使えます。それまでは一時停止・スクロール・ホーム・閉じるだけ使えます。");
+        put("ja","quota_sec","%d秒");
+        put("ja","quota_min","%d分");
+        put("ja","quota_min_sec","%d分%d秒");
+        put("my","quota_cooldown","⏳ အခမဲ့ အသုံးပြုမှု ကန့်သတ်ချက် ခဏ ကျော်သွားပါပြီ။ %s ခန့်အကြာတွင် ပြန်ရပါမည်။ ထိုအချိန်အတွင်း ရပ်ရန်၊ scroll၊ home၊ ပိတ်ရန်သာ ရပါမည်။");
+        put("my","quota_sec","%d စက္ကန့်");
+        put("my","quota_min","%d မိနစ်");
+        put("my","quota_min_sec","%d မိနစ် %d စက္ကန့်");
+
+        // 8.3 모델 분산: 서버 바쁨 + Groq 선택 폴백
+        put("ko","busy_cooldown","⏳ AI 서버가 잠시 바빠요. 약 %s 뒤 다시 돼요. 그 동안은 일시정지·스크롤·홈·닫기만 돼요.");
+        put("en","busy_cooldown","⏳ The AI server is busy for a moment. It works again in about %s. Until then only pause, scroll, home and close work.");
+        put("ja","busy_cooldown","⏳ AIサーバーが一時的に混んでいます。約%s後にまた使えます。それまでは一時停止・スクロール・ホーム・閉じるだけ使えます。");
+        put("my","busy_cooldown","⏳ AI ဆာဗာ ခဏ အလုပ်များနေပါတယ်။ %s ခန့်အကြာတွင် ပြန်ရပါမည်။ ထိုအချိန်အတွင်း ရပ်ရန်၊ scroll၊ home၊ ပိတ်ရန်သာ ရပါမည်။");
+        put("ko","groq_api_key","Groq API 키 (선택)");
+        put("ko","groq_save_key","Groq 키 저장하기");
+        put("ko","groq_delete_btn","Groq 키 삭제하기");
+        put("ko","groq_not_saved","○ Groq 키 없음 (선택 사항이에요. 없으면 Gemini만 써요)");
+        put("ko","groq_status_saved","✅ Groq 키가 저장됐어요: %s");
+        put("ko","groq_saved_ok","✅ Groq 키가 저장됐어요");
+        put("ko","groq_deleted","Groq 키를 지웠어요. 이제 Gemini만 써요.");
+        put("ko","groq_key_hint","넣어 두면 Gemini가 한도/서버 바쁨으로 막혔을 때 Groq Whisper로 음성을 알아들어요. 키는 이 폰에만 저장돼요.");
+        put("en","groq_api_key","Groq API key (optional)");
+        put("en","groq_save_key","Save Groq key");
+        put("en","groq_delete_btn","Delete Groq key");
+        put("en","groq_not_saved","○ No Groq key (optional; Gemini only)");
+        put("en","groq_status_saved","✅ Groq key saved: %s");
+        put("en","groq_saved_ok","✅ Groq key saved");
+        put("en","groq_deleted","Groq key deleted. Gemini only now.");
+        put("en","groq_key_hint","If set, Groq Whisper transcribes when Gemini is rate-limited or busy. Stored only on this phone.");
+        put("ja","groq_api_key","Groq APIキー（任意）");
+        put("ja","groq_save_key","Groqキーを保存");
+        put("ja","groq_delete_btn","Groqキーを削除");
+        put("ja","groq_not_saved","○ Groqキーなし（任意です。なければGeminiのみ）");
+        put("ja","groq_status_saved","✅ Groqキーを保存しました: %s");
+        put("ja","groq_saved_ok","✅ Groqキーを保存しました");
+        put("ja","groq_deleted","Groqキーを削除しました。Geminiのみ使います。");
+        put("ja","groq_key_hint","入れるとGeminiが上限/混雑で止まった時にGroq Whisperで聞き取ります。キーはこのスマホにだけ保存されます。");
+        put("my","groq_api_key","Groq API key (ရွေးချယ်နိုင်)");
+        put("my","groq_save_key","Groq key သိမ်းရန်");
+        put("my","groq_delete_btn","Groq key ဖျက်ရန်");
+        put("my","groq_not_saved","○ Groq key မရှိပါ (ရွေးချယ်နိုင်သည်၊ Gemini သာ သုံးမည်)");
+        put("my","groq_status_saved","✅ Groq key သိမ်းပြီးပါပြီ: %s");
+        put("my","groq_saved_ok","✅ Groq key သိမ်းပြီးပါပြီ");
+        put("my","groq_deleted","Groq key ဖျက်ပြီးပါပြီ။ Gemini သာ သုံးပါမည်။");
+        put("my","groq_key_hint","ထည့်ထားရင် Gemini ကန့်သတ်ချက်/အလုပ်များလို့ ရပ်တဲ့အခါ Groq Whisper နဲ့ နားထောင်ပေးပါတယ်။ Key ကို ဒီဖုန်းတွင်သာ သိမ်းထားပါတယ်။");
+
 
         // 6.6: 사진/화면 비전 + 감성 필터
         put("ko","vision","📷 사진·화면 보고 답하기");

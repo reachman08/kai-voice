@@ -15,9 +15,96 @@ import java.nio.charset.StandardCharsets;
 /** Gemini API 호출 (다음 동작 JSON 받기) */
 public class GeminiClient {
 
-    private static final String MODEL = "gemini-3.5-flash-lite";
-    private static final String ENDPOINT =
-            "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
+    // 8.3 모델 분산: 전사와 에이전트를 서로 다른 무료 모델로 나눈다.
+    // 한쪽이 한도(429)/서버 바쁨(503)에 걸리면 다른 모델로 바로
+    // 전환해 계속 동작한다. 호출 횟수는 줄이지 않는다.
+    public static final String MODEL_AGENT = "gemini-3.5-flash-lite";
+    public static final String MODEL_TRANSCRIBE = "gemini-3.1-flash-lite";
+    private static final int IDX_AGENT = 0;
+    private static final int IDX_TRANSCRIBE = 1;
+    private static final ModelRouter ROUTER =
+            new ModelRouter(MODEL_AGENT, MODEL_TRANSCRIBE);
+
+    public static final String ROLE_AGENT = "agent";
+    public static final String ROLE_TRANSCRIBE = "transcribe";
+
+    private static String endpointFor(String model) {
+        return "https://generativelanguage.googleapis.com/v1beta/models/"
+                + model + ":generateContent";
+    }
+
+    private static int primaryIndex(String role) {
+        return ROLE_TRANSCRIBE.equals(role) ? IDX_TRANSCRIBE : IDX_AGENT;
+    }
+
+    /** HTTP 상태 코드를 담은 예외. 429/503을 글자 검색 없이 구분한다. */
+    public static class ApiException extends Exception {
+        public final int code;
+        public final long cooldownRemainingMs;
+        public final String model;
+        ApiException(int code, String message, long cooldownRemainingMs) {
+            this(code, message, cooldownRemainingMs, "");
+        }
+        ApiException(int code, String message, long cooldownRemainingMs,
+                     String model) {
+            super(message);
+            this.code = code;
+            this.cooldownRemainingMs = cooldownRemainingMs;
+            this.model = model == null ? "" : model;
+        }
+        public boolean isQuota() { return code == 429; }
+        public boolean isServerBusy() { return code == 503; }
+    }
+
+    /** 모든 모델이 쿨다운 중일 때만 전체 쿨다운이다 (8.3 모델 분산). */
+    public static boolean cooldownActive() {
+        return ROUTER.allCooling(System.currentTimeMillis());
+    }
+
+    /** 가장 먼저 풀리는 모델까지 남은 시간. 쓸 수 있는 모델이 있으면 0. */
+    public static long cooldownRemainingMs() {
+        return ROUTER.earliestRemainingMs(System.currentTimeMillis());
+    }
+
+    /** 전체 쿨다운 이유: 429 한도 / 503 서버 바쁨 / 0 없음. */
+    public static int cooldownKind() {
+        return ROUTER.earliestKind(System.currentTimeMillis());
+    }
+
+    public static long cooldownUntilMs(String model) {
+        int i = ROUTER.indexOf(model);
+        return i < 0 ? 0L : ROUTER.untilMs(i);
+    }
+
+    public static int cooldownKindOf(String model) {
+        int i = ROUTER.indexOf(model);
+        return i < 0 ? 0 : ROUTER.kind(i, System.currentTimeMillis());
+    }
+
+    /** 새 API 키를 저장하면 이전 키의 쿨다운은 풀어준다 (8.3). */
+    public static void clearCooldown() {
+        ROUTER.clear();
+    }
+
+    /** 앱 재시작 뒤 저장해 둔 모델별 쿨다운 종료 시각 복원 (8.3). */
+    public static void restoreCooldown(String model, long savedUntilMs,
+                                       int kind) {
+        int i = ROUTER.indexOf(model);
+        if (i >= 0) {
+            ROUTER.restore(i, savedUntilMs, kind,
+                    System.currentTimeMillis());
+        }
+    }
+
+    /** 예외가 한도 초과(429)인지. 메시지 글자 검색보다 정확하다. */
+    public static boolean isQuotaError(Exception e) {
+        return e instanceof ApiException && ((ApiException) e).isQuota();
+    }
+
+    public static boolean isServerBusyError(Exception e) {
+        return e instanceof ApiException
+                && ((ApiException) e).isServerBusy();
+    }
 
     /**
      * 8.1: 한국어 명령 어휘/예시 힌트. 전사·교정 프롬프트에 짧게 넣는다.
@@ -99,18 +186,19 @@ public class GeminiClient {
             throws Exception {
         String prompt = "목표: " + goal + "\n지금까지 한 동작: " + history
                 + "\n현재 화면:\n" + screen + "\n다음 동작을 JSON 하나로 답해.";
-        // 일시적 오류(한도/서버/네트워크)면 한 번만 다시 시도해 명령이 통째로
-        // 실패하지 않게 한다 (5.4). 키 오류는 재시도해도 소용없어 바로 던진다.
+        // 일시적 오류면 한 번만 다시 시도해 명령이 통째로 실패하지
+        // 않게 한다 (5.4). 키 오류는 재시도해도 소용없어 바로 던지고,
+        // 한도 초과(429)도 쿨다운이라 재시도하지 않는다 (8.3).
         Exception last = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 String text = generateText(apiKey, systemPrompt(langEnglishName),
-                        prompt, 600, true);
+                        prompt, 600, true, ROLE_AGENT);
                 return parseAction(text);
             } catch (Exception e) {
                 last = e;
                 String m = e.getMessage() == null ? "" : e.getMessage();
-                if (m.contains("API 키가 맞지")) throw e;
+                if (m.contains("API 키가 맞지") || isQuotaError(e)) throw e;
                 DiagLog.log("gemini", "nextAction 실패 " + (attempt + 1) + "회: " + m);
                 if (attempt == 0) Thread.sleep(1500);
             }
@@ -228,7 +316,7 @@ public class GeminiClient {
             + (recentHistory == null || recentHistory.trim().isEmpty() ? "(없음)" : recentHistory)
             + "\n\n음성 인식 후보:\n" + list
             + "\n교정된 명령 한 줄만 답해.";
-        String out = generateText(apiKey, system, prompt, 120, false, 8000, 20000);
+        String out = generateText(apiKey, system, prompt, 120, false, 8000, 20000, ROLE_AGENT);
         // 혹시 설명/따옴표/번호가 섞여도 첫 줄만 깨끗하게 뽑는다
         String line = out.trim().split("\\R")[0].trim();
         if (line.contains("[NO_SPEECH]")) return "";
@@ -274,7 +362,7 @@ public class GeminiClient {
         body.put("generationConfig", new JSONObject()
                 .put("maxOutputTokens", 500)
                 .put("temperature", 0.4));
-        String out = postGenerate(apiKey, body, 20000, 60000);
+        String out = postGenerate(apiKey, body, 20000, 60000, ROLE_AGENT);
         return out == null ? "" : out.trim();
     }
 
@@ -284,12 +372,14 @@ public class GeminiClient {
      * (인터넷 문제 같은 IOException은 그대로 던져서 부르는 쪽에서 안내한다.)
      */
     public static void testKey(String apiKey) throws Exception {
-        generateText(apiKey, "짧게 답해.", "OK라고만 답해.", 8, false);
+        generateText(apiKey, "짧게 답해.", "OK라고만 답해.", 8, false, ROLE_AGENT);
     }
 
     private static String generateText(String apiKey, String system, String prompt,
-                                       int maxOutputTokens, boolean json) throws Exception {
-        return generateText(apiKey, system, prompt, maxOutputTokens, json, 20000, 60000);
+                                       int maxOutputTokens, boolean json,
+                                       String role) throws Exception {
+        return generateText(apiKey, system, prompt, maxOutputTokens, json,
+                20000, 60000, role);
     }
 
     /**
@@ -387,7 +477,7 @@ public class GeminiClient {
         body.put("generationConfig", new JSONObject()
                 .put("maxOutputTokens", 120)
                 .put("temperature", 0.2));
-        String out = postGenerate(apiKey, body, 15000, 45000);
+        String out = postGenerate(apiKey, body, 15000, 45000, ROLE_TRANSCRIBE);
         String line = out == null ? "" : out.trim().split("\\R")[0].trim();
         if (line.length() >= 2
                 && ((line.startsWith("\"") && line.endsWith("\""))
@@ -397,6 +487,7 @@ public class GeminiClient {
         if (line.contains("[NO_SPEECH]")) return "";
         return KoreanFix.apply(line);   // 8.1 오인식 사전
     }
+
 
     private static String transcribeOnce(String apiKey, byte[] wav,
                                          String langEnglishName,
@@ -454,7 +545,7 @@ public class GeminiClient {
                 .put("maxOutputTokens", 200)
                 .put("temperature", 0);
         body.put("generationConfig", gen);
-        String out = postGenerate(apiKey, body, 15000, 45000);
+        String out = postGenerate(apiKey, body, 15000, 45000, ROLE_TRANSCRIBE);
         String line = out == null ? "" : out.trim().split("\\R")[0].trim();
         if (line.length() >= 2
                 && ((line.startsWith("\"") && line.endsWith("\""))
@@ -467,7 +558,8 @@ public class GeminiClient {
 
     private static String generateText(String apiKey, String system, String prompt,
                                        int maxOutputTokens, boolean json,
-                                       int connectTimeoutMs, int readTimeoutMs) throws Exception {
+                                       int connectTimeoutMs, int readTimeoutMs,
+                                       String role) throws Exception {
         JSONObject body = new JSONObject();
         body.put("systemInstruction", new JSONObject()
                 .put("parts", new JSONArray().put(new JSONObject().put("text", system))));
@@ -476,15 +568,74 @@ public class GeminiClient {
         JSONObject gen = new JSONObject().put("maxOutputTokens", maxOutputTokens);
         if (json) gen.put("responseMimeType", "application/json");
         body.put("generationConfig", gen);
-        return postGenerate(apiKey, body, connectTimeoutMs, readTimeoutMs);
+        return postGenerate(apiKey, body, connectTimeoutMs, readTimeoutMs, role);
     }
 
-    /** generateContent 공통 전송/응답 파싱 (텍스트·오디오 전사 공용) */
+    /**
+     * generateContent 공통 전송/응답 파싱 (텍스트·오디오 전사 공용).
+     * 8.3 모델 분산: 역할별 기본 모델부터 시도하고, 429/503/404면
+     * 그 모델만 쿨다운 기록한 뒤 다른 모델로 바로 전환한다.
+     * 모든 모델이 쿨다운 중일 때만 호출 없이 남은 시간을 알린다.
+     */
     private static String postGenerate(String apiKey, JSONObject body,
-                                       int connectTimeoutMs, int readTimeoutMs)
+                                       int connectTimeoutMs, int readTimeoutMs,
+                                       String role)
             throws Exception {
+        int[] order = ROUTER.candidateOrder(primaryIndex(role));
+        ApiException lastFailover = null;
+        for (int idx : order) {
+            long now = System.currentTimeMillis();
+            if (!ROUTER.available(idx, now)) {
+                DiagLog.log("gemini", "모델 쿨다운 건너뜀 role=" + role
+                        + " model=" + ROUTER.model(idx)
+                        + " kind=" + ROUTER.kind(idx, now)
+                        + " remainingMs=" + ROUTER.remainingMs(idx, now));
+                continue;
+            }
+            try {
+                return postGenerateOnce(apiKey, body, connectTimeoutMs,
+                        readTimeoutMs, ROUTER.model(idx));
+            } catch (ApiException e) {
+                if (e.code != 429 && e.code != 503 && e.code != 404) {
+                    throw e;   // 키 오류 등은 전환해도 소용없다
+                }
+                long delayMs = e.cooldownRemainingMs > 0L
+                        ? e.cooldownRemainingMs
+                        : (e.code == 503
+                                ? ModelRouter.BUSY_COOLDOWN_MS
+                                : e.code == 404
+                                        ? ModelRouter.UNAVAILABLE_COOLDOWN_MS
+                                        : ApiCooldown.DEFAULT_MS);
+                ROUTER.recordFailure(idx, e.code, delayMs,
+                        System.currentTimeMillis());
+                lastFailover = e;
+                DiagLog.log("gemini", "모델 전환 role=" + role
+                        + " failedModel=" + ROUTER.model(idx)
+                        + " code=" + e.code + " cooldownMs=" + delayMs);
+            }
+        }
+        // 모든 모델이 쿨다운 중: 네트워크 호출 없이 남은 시간을 알린다.
+        long remaining = ROUTER.earliestRemainingMs(
+                System.currentTimeMillis());
+        int kind = ROUTER.earliestKind(System.currentTimeMillis());
+        DiagLog.log("gemini", "모든 모델 쿨다운 role=" + role
+                + " kind=" + kind + " remainingMs=" + remaining);
+        if (kind == ModelRouter.KIND_BUSY) {
+            throw new ApiException(503, busyMessage(remaining), remaining);
+        }
+        if (lastFailover != null && lastFailover.code == 503) {
+            throw new ApiException(503, busyMessage(remaining), remaining);
+        }
+        throw new ApiException(429, quotaMessage(remaining), remaining);
+    }
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+    /** 모델 하나에 대한 실제 전송. 429/503/404는 ApiException으로 던진다. */
+    private static String postGenerateOnce(String apiKey, JSONObject body,
+                                           int connectTimeoutMs,
+                                           int readTimeoutMs, String model)
+            throws Exception {
+        HttpURLConnection conn = (HttpURLConnection)
+                new URL(endpointFor(model)).openConnection();
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(connectTimeoutMs);
         conn.setReadTimeout(readTimeoutMs);
@@ -494,7 +645,6 @@ public class GeminiClient {
         try (OutputStream os = conn.getOutputStream()) {
             os.write(body.toString().getBytes(StandardCharsets.UTF_8));
         }
-
         try {
             int code = conn.getResponseCode();
             java.io.InputStream stream = code >= 200 && code < 300
@@ -508,15 +658,34 @@ public class GeminiClient {
                 reader.close();
             }
             if (code < 200 || code >= 300) {
-                DiagLog.log("gemini", "HTTP " + code);
-                throw new Exception(friendlyError(code, sb.toString()));
+                DiagLog.log("gemini", "HTTP " + code + " model=" + model);
+                if (code == 429) {
+                    long delayMs = ApiCooldown.parseRetryDelayMs(
+                            sb.toString(),
+                            conn.getHeaderField("Retry-After"));
+                    throw new ApiException(429, quotaMessage(delayMs),
+                            delayMs, model);
+                }
+                if (code == 503) {
+                    long delayMs = ApiCooldown.parseRetryDelayMsOr(
+                            sb.toString(),
+                            conn.getHeaderField("Retry-After"),
+                            ModelRouter.BUSY_COOLDOWN_MS);
+                    throw new ApiException(503, busyMessage(delayMs),
+                            delayMs, model);
+                }
+                if (code == 404) {
+                    throw new ApiException(404,
+                            "이 모델을 쓸 수 없어 다른 모델로 바꿨어요.",
+                            ModelRouter.UNAVAILABLE_COOLDOWN_MS, model);
+                }
+                throw new ApiException(code,
+                        friendlyError(code, sb.toString()), 0L, model);
             }
             JSONObject out = new JSONObject(sb.toString());
             JSONArray candidates = out.optJSONArray("candidates");
             if (candidates == null || candidates.length() == 0) {
-                // 안전 필터 등으로 답이 비어 있는 경우: 알 수 없는 예외 대신
-                // 쉬운 말로 알려준다 (5.4)
-                DiagLog.log("gemini", "빈 응답: "
+                DiagLog.log("gemini", "빈 응답 model=" + model + ": "
                         + sb.toString().substring(0, Math.min(200, sb.length())));
                 throw new Exception("AI가 답을 주지 않았어요. 다시 말씀해 주세요.");
             }
@@ -529,13 +698,12 @@ public class GeminiClient {
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject part = parts.getJSONObject(i);
                 text.append(part.optString("text"));
-                // 전사 전용 응답 형식(parts[].audioTranscription.text)도 읽는다
                 JSONObject at = part.optJSONObject("audioTranscription");
                 if (at != null) text.append(at.optString("text"));
             }
             if (text.toString().trim().isEmpty()) {
-                // 7.6: 빈 전사 원인 추적용으로 종료 이유를 남긴다.
-                DiagLog.log("gemini", "빈 텍스트 응답 finishReason="
+                DiagLog.log("gemini", "빈 텍스트 응답 model=" + model
+                        + " finishReason="
                         + candidates.getJSONObject(0).optString("finishReason")
                         + " parts=" + parts.length());
             }
@@ -565,6 +733,20 @@ public class GeminiClient {
         }
     }
 
+    /** 한도 초과 안내. 남은 시간을 그대로 보여준다 (8.3). */
+    private static String quotaMessage(long remainingMs) {
+        return "무료 사용 한도를 잠시 넘었어요. 약 "
+                + ApiCooldown.formatRemainingKo(remainingMs)
+                + " 뒤 다시 돼요. 그 동안은 일시정지·스크롤·홈·닫기만 돼요.";
+    }
+
+    /** 서버 바쁨 안내 (8.3). */
+    private static String busyMessage(long remainingMs) {
+        return "AI 서버가 잠시 바빠요. 약 "
+                + ApiCooldown.formatRemainingKo(remainingMs)
+                + " 뒤 다시 돼요. 그 동안은 일시정지·스크롤·홈·닫기만 돼요.";
+    }
+
     private static String friendlyError(int code, String detail) {
         if (detail != null && (detail.contains("API_KEY_INVALID")
                 || detail.contains("API key not valid"))) {
@@ -575,7 +757,7 @@ public class GeminiClient {
             return "API 키가 맞지 않는 것 같아요. 설정에서 키를 다시 확인해 주세요. (오류 " + code + ")";
         }
         if (code == 429) {
-            return "무료 사용 한도를 잠시 넘었어요. 1분쯤 기다렸다 다시 해주세요.";
+            return quotaMessage(ApiCooldown.DEFAULT_MS);
         }
         if (code >= 500) {
             return "AI 서버가 잠시 바빠요. 조금 뒤 다시 해주세요. (오류 " + code + ")";

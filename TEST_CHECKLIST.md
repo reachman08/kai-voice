@@ -16,12 +16,13 @@ plainly what is unverified — do not send silently.
 - [ ] WAV output validated (even PCM bytes, RIFF/data lengths, sample rate);
       `wavBytes`/`wavOk` appear in the diagnostic log.
 - [ ] Empty transcription with owner-voice evidence retries the same
-      recording: strong re-transcription, then a differently-configured
-      request; `finishReason` logged on empty responses.
+      recording (strong re-transcription, then a third
+      differently-configured request if still empty);
+      `finishReason` logged on empty responses.
 - [ ] Transcription prompt stays short; a close voice is transcribed as
       heard even if ambiguous. Pause-confirmation and yes/no modes stay strict.
-- [ ] HTTP 503 from Gemini retries on the same recording and does not drop
-      the command silently.
+- [ ] Server errors (500/502/503/504) retry on the same recording
+      (up to two more times) and do not drop the command silently.
 
 ## YouTube control (from 7.2–7.5 logs)
 - [ ] "유튜브 열어줘" opens YouTube paused and does not auto-play or scroll.
@@ -138,3 +139,45 @@ plainly what is unverified — do not send silently.
       paused-hold.
 - [ ] Close app from Shorts pauses once (centre tap) before going Home,
       so the tap cannot land on the home screen.
+
+## 8.3 additions (model dispersion + quota + repetition, 2026-12-22)
+- [ ] Call counts are NOT reduced (user instruction): MAX_STEPS stays
+      20, transcription server-error retries, empty-transcription
+      retries, correction calls, invalid/wait/empty-done re-asks all
+      keep their original counts.
+- [ ] Model dispersion: transcription uses `gemini-3.1-flash-lite`,
+      agent/correction/vision/key-test use `gemini-3.5-flash-lite`.
+      On 429/503/404 from one model, only that model is recorded in
+      cooldown (429: server delay/default 60s; 503: 20s; 404: 30min)
+      and the same request immediately switches to the other model.
+- [ ] Per-model cooldown (until + kind) is persisted and restored on
+      app restart; a single cooling model does not block commands.
+      Only when ALL models are cooling is it a full cooldown: no
+      network call, remaining-time bubble (quota vs busy wording by
+      earliest-recovering model), at most once per 10s unless forced.
+- [ ] Optional Groq key in settings (masked status, save/delete,
+      stored only on phone). With a key, when Gemini transcription
+      is blocked by quota/busy on all models, the same recording is
+      transcribed by Groq Whisper (`whisper-large-v3-turbo`,
+      multipart, Bearer auth, browser User-Agent); Groq 429/503
+      records its own cooldown. Without a key, Gemini only.
+      Pause-probe gets no Whisper prompt hint (no hallucinated pause).
+- [ ] During full cooldown (and no Groq fallback) listening switches
+      to the phone SpeechRecognizer and only simple local commands
+      run: 일시정지, scroll (with count), YouTube/system home, app
+      close (plus back/stop). Other commands are not executed and do
+      not call the API; after cooldown, Gemini transcription resumes
+      automatically on the next listen.
+- [ ] Duplicate command guard: recent commands (up to 5) remembered
+      for 12s, polite variants ("유튜브 열어줘"/"유튜브 열어") count
+      as the same command, A-B-A repeats are blocked, blocked
+      attempts do not extend the window. Scroll/pause/back/stop stay
+      exempt so saying them again still works once each time.
+      Checked once at entry (voice/typed/corrected), not again inside
+      dispatch, so a command never blocks itself.
+- [ ] Unit tests: ApiCooldown (retry-delay parsing incl. Groq
+      "try again in Ns", clamp, expiry, restore, remaining format),
+      CommandGuard (duplicate, variants, A-B-A, window expiry,
+      exemptions, eviction), ModelRouter (candidate order, per-model
+      cooldown, all-cooling only when both cooling, earliest
+      remaining/kind, restore, clear), Groq multipart body fields.
