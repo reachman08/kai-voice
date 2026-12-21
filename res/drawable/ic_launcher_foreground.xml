@@ -1,11 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- KaiVoice 아이콘 (4.6): 음파 이퀄라이저 막대. 가운데 막대가 가장 크고
+     시안 -> 파랑 -> 흰색 -> 인디고 -> 바이올렛으로 이어지는 그라데이션 느낌. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 은은한 원형 링 -->
+    <path android:strokeColor="#3DFFFFFF" android:strokeWidth="1.4"
+        android:fillColor="#00000000"
+        android:pathData="M54,27 a27,27 0 1,0 0.01,0 z" />
+    <!-- 이퀄라이저 막대 5개 (둥근 끝) -->
+    <path android:fillColor="#22D3EE"
+        android:pathData="M31,47 v14 a3,3 0 0,0 6,0 v-14 a3,3 0 0,0 -6,0 z" />
+    <path android:fillColor="#60A5FA"
+        android:pathData="M41,40 v28 a3,3 0 0,0 6,0 v-28 a3,3 0 0,0 -6,0 z" />
     <path android:fillColor="#FFFFFF"
-        android:pathData="M54,26 a10,10 0 0,1 10,10 v14 a10,10 0 0,1 -20,0 v-14 a10,10 0 0,1 10,-10 z" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
-        android:pathData="M36,48 a18,18 0 0,0 36,0" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
-        android:pathData="M54,66 v10 M42,76 h24" />
+        android:pathData="M51,34 v40 a3,3 0 0,0 6,0 v-40 a3,3 0 0,0 -6,0 z" />
+    <path android:fillColor="#818CF8"
+        android:pathData="M61,40 v28 a3,3 0 0,0 6,0 v-28 a3,3 0 0,0 -6,0 z" />
+    <path android:fillColor="#C084FC"
+        android:pathData="M71,47 v14 a3,3 0 0,0 6,0 v-14 a3,3 0 0,0 -6,0 z" />
 </vector>
