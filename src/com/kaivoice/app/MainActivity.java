@@ -166,6 +166,12 @@ public class MainActivity extends Activity {
     // 5.4: 진단 기록 표시, 인식기 바쁨 연속 횟수(무한 재시작 방지), 확인 듣기 시도 횟수
     private TextView diagView, batteryStatusView;
     private volatile int busyFails = 0;
+    // 5.5: 인식 세션 중복 시작 방지 + 재시작 횟수 진단
+    private final AtomicBoolean asrSessionActive = new AtomicBoolean(false);
+    private volatile long lastListenStartAt = 0;
+    private volatile int asrRestartCount = 0;
+    private volatile long lastPartialUiAt = 0;
+    private volatile String lastPartialText = "";
     private volatile int confirmListenAttempts = 0;
     private android.media.AudioFocusRequest audioFocusRequest;
     private static boolean crashLoggerInstalled = false;
@@ -179,6 +185,7 @@ public class MainActivity extends Activity {
         final int shown = listeningHalted()
                 && (state == EqualizerView.IDLE || state == EqualizerView.LISTENING)
                 ? EqualizerView.OFF : state;
+        BubbleService.setStatusLight(shown);   // 5.5 상태 라이트 동기화
         ui.post(() -> {
             if (eqView != null) eqView.setState(shown);
             if (headerEq != null) headerEq.setState(shown);
@@ -299,8 +306,9 @@ public class MainActivity extends Activity {
         DiagLog.log("app", "onResume halted=" + listeningHalted()
                 + " voiceMode=" + voiceMode.get() + " running=" + running.get());
         instance = this;
-        // 앱을 열면 팝업 복원. 단, 멈춰 둔 상태에서는 ✕로 닫은 팝업을 되살리지 않음 (5.1)
-        if (!listeningHalted()) prefs.edit().putBoolean("circle_dismissed", false).apply();
+        // 5.5: 앱을 열면 팝업 복원 (탭해서 끄면 사라지고, 다시 시작은 앱 열기).
+        // 앱 화면 안에서는 아래에서 숨기고, 다른 앱으로 나가면 다시 뜬다.
+        prefs.edit().putBoolean("circle_dismissed", false).apply();
         refreshA11yStatus();
         refreshKeyStatus();
         refreshDiagView();
@@ -477,13 +485,27 @@ public class MainActivity extends Activity {
         statusCard.addView(label(t("status"), 13, SUB, true));
         statusView = label(t("ready"), 19, TEXT, true);
         statusView.setPadding(0, dp(6), 0, 0);
+        // 5.5: 글자 길이가 바뀔 때마다 카드 높이가 변해 화면이 위아래로
+        // 움직이던 문제 방지 — 상태/부분결과/음량 줄 높이를 고정한다.
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusView.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(34)));
         statusCard.addView(statusView);
         // 4.8: 듣는 동안 들리는 말(부분 결과)과 마이크 음량을 바로 보여준다
         partialView = label("", 16, BLUE, false);
         partialView.setPadding(0, dp(6), 0, 0);
+        partialView.setSingleLine(true);
+        partialView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        partialView.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(30)));
         statusCard.addView(partialView);
         micLevelView = label(t("mic_hint"), 13, SUB, false);
         micLevelView.setPadding(0, dp(6), 0, 0);
+        micLevelView.setSingleLine(true);
+        micLevelView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        micLevelView.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(26)));
         statusCard.addView(micLevelView);
         root.addView(statusCard);
 
@@ -1734,7 +1756,10 @@ public class MainActivity extends Activity {
      */
     private void onSilentFail() {
         silentFails++;
+        DiagLog.log("asr", "무음/실패 연속 " + silentFails + "회 재시작누적="
+                + asrRestartCount + " busy연속=" + busyFails);
         if (silentFails >= 5) {
+            setEq(EqualizerView.WARN);   // 알릴 것: 주황 라이트
             stopVoiceMode();
             setStatus(t("quiet_stopped"));
             addBubble(t("quiet_stopped"), false);
@@ -1857,6 +1882,7 @@ public class MainActivity extends Activity {
 
     private void stopListeningOnly() {
         listening.set(false);
+        asrSessionActive.set(false);
         setEq(EqualizerView.IDLE);
         ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
     }
@@ -1912,16 +1938,25 @@ public class MainActivity extends Activity {
                 || mediaPaused.get() || ttsSpeaking.get()) return;
         if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
+        DiagLog.log("asr", "재청취 예약 delay=" + delayMs + "ms token=" + token
+                + " 재시작누적=" + asrRestartCount);
         ui.postDelayed(() -> {
             if (token != restartToken) return;
             if (voiceMode.get() && !running.get() && !correcting.get()
-                    && !listening.get()) listenOnce();
+                    && !listening.get() && !asrSessionActive.get()) listenOnce();
         }, delayMs);
     }
 
     private void listenOnce() {
         if (listeningHalted() && confirmLatch == null) return;  // 멈춤 상태에서는 듣지 않음 (5.1)
-        if (listening.get()) return;       // 이미 듣는 중이면 중복 시작 안 함
+        if (listening.get() || asrSessionActive.get()) return;  // 세션 중복 시작 금지 (5.5)
+        // 5.5: 최소 재시작 간격 — 너무 잦은 시작이 띡띡 소리와 흔들림을 만든다
+        long sinceLast = System.currentTimeMillis() - lastListenStartAt;
+        if (lastListenStartAt > 0 && sinceLast < 1200 && confirmLatch == null) {
+            DiagLog.log("asr", "재시작 간격 너무 짧아 연기 " + sinceLast + "ms");
+            restartListening(1200 - sinceLast);
+            return;
+        }
         // 배경에서는 듣기가 켜진 경우(팝업 초록)에만 듣는다 (확인 대답 듣기는 예외)
         if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) return;
         if (ttsSpeaking.get()) {           // 자기 목소리 에코 방지
@@ -1942,7 +1977,9 @@ public class MainActivity extends Activity {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle p) {
-                    busyFails = 0;
+                    // 5.5: 여기서 busyFails를 0으로 되돌리면 바쁨 오류가 나도
+                    // 카운터가 매번 리셋돼 무한 재시작(띡띡)할 수 있었다.
+                    // 리셋은 실제 인식 결과(onResults)에서만 한다.
                     showListening();
                     // 시작 삐 소리가 지나간 뒤 미디어 소리만 복원.
                     // 시스템/알림은 종료 삐 소리까지 막기 위해 세션 동안 음소거 유지 (5.3)
@@ -1955,12 +1992,17 @@ public class MainActivity extends Activity {
                 @Override public void onBufferReceived(byte[] b) { }
                 @Override public void onEndOfSpeech() {
                     listening.set(false);
+                    // 세션은 onResults/onError까지 유지해 그 사이 새 세션이
+                    // 겹쳐 시작되는 것(바쁨 오류/띡띡)을 막는다 (5.5)
                     setEq(EqualizerView.IDLE);
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제
                 }
                 @Override public void onError(int error) {
-                    DiagLog.log("asr", "onError " + error
-                            + " confirm=" + (confirmLatch != null));
+                    asrSessionActive.set(false);
+                    DiagLog.log("asr", "onError code=" + error
+                            + " confirm=" + (confirmLatch != null)
+                            + " 재시작누적=" + asrRestartCount
+                            + " busy연속=" + busyFails + " 무음연속=" + silentFails);
                     listening.set(false);
                     setEq(EqualizerView.IDLE);
                     muteRecognizerBeep(900);   // 오류 삐 소리 억제
@@ -1996,6 +2038,7 @@ public class MainActivity extends Activity {
                         // 배경 제한 등으로 계속 실패하면 간격을 늘리고 결국 멈추며
                         // 이유를 말풍선으로 보여준다 (띡띡 소리 무한 반복 방지).
                         busyFails++;
+                        setEq(EqualizerView.WARN);
                         DiagLog.log("asr", "오류 " + error + " (busy/client) 연속 "
                                 + busyFails + "회 fg=" + foreground.get());
                         appendLog("⚠️ " + t("recog_busy"));
@@ -2006,6 +2049,7 @@ public class MainActivity extends Activity {
                         });
                         if (busyFails >= 5) {
                             busyFails = 0;
+                            setEq(EqualizerView.ERROR);
                             addBubble(t("recog_busy") + "\n" + t("popup_off"), false);
                             stopVoiceMode();
                             return;
@@ -2021,6 +2065,7 @@ public class MainActivity extends Activity {
                             || error == SpeechRecognizer.ERROR_AUDIO) {
                         // 네트워크/서버/마이크 오류는 이유를 말풍선으로 분명히 보여준다
                         appendLog("⚠️ " + t("recog_error") + " (" + error + ")");
+                        setEq(EqualizerView.WARN);
                         setStatus(t("recog_error"));
                         addBubble(t("recog_error"), false);
                         onSilentFail();
@@ -2032,6 +2077,7 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onResults(Bundle results) {
                     busyFails = 0;
+                    asrSessionActive.set(false);
                     listening.set(false);
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제 (5.3)
                     setEq(EqualizerView.IDLE);
@@ -2053,11 +2099,18 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onPartialResults(Bundle p) {
                     noteDetectedLanguage(p);
-                    // 4.8: 듣는 동안 들리는 말을 바로 보여준다 (말풍선으로는 안 띄움)
+                    // 5.5: 부분 결과마다 UI를 다시 그리지 않는다.
+                    // 같은 글자는 무시하고, 갱신은 400ms 간격으로 제한해
+                    // 화면이 위아래로 흔들리는 것을 막는다.
                     ArrayList<String> texts = p.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     if (texts != null && !texts.isEmpty() && partialView != null) {
                         final String heard = texts.get(0);
+                        long now = System.currentTimeMillis();
+                        if (heard.equals(lastPartialText)) return;
+                        if (now - lastPartialUiAt < 400) return;
+                        lastPartialText = heard;
+                        lastPartialUiAt = now;
                         ui.post(() -> {
                             if (partialView != null) partialView.setText(
                                     String.format(Locale.getDefault(),
@@ -2107,8 +2160,13 @@ public class MainActivity extends Activity {
                 Lang.biasingStringsFor(langTag(),
                         Lang.isExplicit(langTag()) ? null : detectedLangTag));
         listening.set(true);
-        DiagLog.log("asr", "listenOnce lang=" + Lang.effectiveTag(langTag())
-                + " fg=" + foreground.get() + " confirm=" + confirming);
+        asrSessionActive.set(true);
+        lastListenStartAt = System.currentTimeMillis();
+        asrRestartCount++;
+        DiagLog.log("asr", "listenOnce #" + asrRestartCount
+                + " lang=" + Lang.effectiveTag(langTag())
+                + " fg=" + foreground.get() + " confirm=" + confirming
+                + " busy연속=" + busyFails + " 무음연속=" + silentFails);
         showListening();
         muteRecognizerBeep(2500);   // 시작 삐 소리 억제 (준비되면 미디어만 복원)
         muteSystemDuringListening();   // 종료/오류 삐 소리까지 세션 내내 억제 (5.3)
@@ -2116,15 +2174,28 @@ public class MainActivity extends Activity {
             recognizer.startListening(intent);
         } catch (Exception e) {
             listening.set(false);
+            asrSessionActive.set(false);
+            busyFails++;
+            DiagLog.log("asr", "startListening 예외 " + e
+                    + " busy연속=" + busyFails + " 재시작누적=" + asrRestartCount);
             muteRecognizerBeep(700);
             ui.post(() -> {
                 if (recognizer != null) recognizer.destroy();
                 recognizer = null;
             });
             appendLog("⚠️ " + t("recog_busy"));
+            setEq(busyFails >= 5 ? EqualizerView.ERROR : EqualizerView.WARN);
             setStatus(t("recog_busy"));
             if (confirmLatch != null) restartListeningForConfirm();
-            else restartListening(900);
+            else if (busyFails >= 5) {
+                busyFails = 0;
+                addBubble(t("recog_busy") + "\n" + t("popup_off"), false);
+                stopVoiceMode();
+            } else {
+                long[] busyDelays = {1500, 3000, 6000, 10000};
+                restartListening(busyDelays[
+                        Math.min(busyFails - 1, busyDelays.length - 1)]);
+            }
         }
     }
 
@@ -2134,6 +2205,7 @@ public class MainActivity extends Activity {
     }
 
     private void clearPartial() {
+        lastPartialText = "";
         if (partialView != null) ui.post(() -> {
             if (partialView != null) partialView.setText("");
         });
@@ -2523,6 +2595,7 @@ public class MainActivity extends Activity {
     private void runCommand(String goal, boolean bubbleShown) {
         String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
+            setEq(EqualizerView.WARN);
             lastCommandNorm = "";   // 준비 후 같은 명령을 다시 말하면 실행되게 (5.3)
             setStatus(t("need_key"));
             addBubble(t("need_key") + "\n" + t("popup_off"), false);
@@ -2530,6 +2603,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (PilotAccessibilityService.instance == null) {
+            setEq(EqualizerView.WARN);
             lastCommandNorm = "";
             boolean enabled = accessibilityEnabledInSettings();
             DiagLog.log("run", "접근성 인스턴스 없음 enabledInSettings=" + enabled);
@@ -2571,8 +2645,9 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 stopButton.setVisibility(View.GONE);
                 setStatus(finalResult);
-                // 음성 대답이 켜져 있으면 speak()가 SPEAKING으로 바꾼다
-                if (!ttsEnabled()) setEq(EqualizerView.IDLE);
+                // 5.5 라이트: 실패면 빨강, 성공이면 초록(대기)으로
+                if (!ttsEnabled()) setEq(finalResult.startsWith("❌")
+                        ? EqualizerView.ERROR : EqualizerView.IDLE);
             });
             addBubble(finalResult, false);
             speak(finalResult);

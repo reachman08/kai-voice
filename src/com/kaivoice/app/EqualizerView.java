@@ -26,6 +26,8 @@ public class EqualizerView extends View {
     public static final int SPEAKING = 2;
     public static final int THINKING = 3;
     public static final int OFF = 4;   // 5.3: 꺼짐 (빨간색)
+    public static final int ERROR = 5; // 5.5: 에러 (빨간색, 라이트)
+    public static final int WARN = 6;  // 5.5: 이상/알릴 것 (주황색)
 
     private static final int BARS = 15;
     // 막대별 최대 높이 비율 — 참고 이미지처럼 들쭉날쭉한 스펙트럼 모양
@@ -47,6 +49,14 @@ public class EqualizerView extends View {
             Color.parseColor("#065F46"), Color.parseColor("#059669"),
             Color.parseColor("#10B981"), Color.parseColor("#34D399"),
             Color.parseColor("#6EE7B7"), Color.parseColor("#A7F3D0")};
+    private static final int[] ORANGE_RAMP = {
+            Color.parseColor("#7C2D12"), Color.parseColor("#C2410C"),
+            Color.parseColor("#EA580C"), Color.parseColor("#F97316"),
+            Color.parseColor("#FB923C"), Color.parseColor("#FDBA74")};
+    private static final int[] BLUE_RAMP = {
+            Color.parseColor("#1E3A8A"), Color.parseColor("#1D4ED8"),
+            Color.parseColor("#2563EB"), Color.parseColor("#3B82F6"),
+            Color.parseColor("#60A5FA"), Color.parseColor("#93C5FD")};
     private static final int[] RED_RAMP = {
             Color.parseColor("#7F1D1D"), Color.parseColor("#B91C1C"),
             Color.parseColor("#DC2626"), Color.parseColor("#EF4444"),
@@ -69,7 +79,7 @@ public class EqualizerView extends View {
 
     public void setState(int newState) {
         state = newState;
-        if (newState == IDLE || newState == OFF) level = 0f;
+        if (newState == IDLE || newState == OFF || newState == ERROR || newState == WARN) level = 0f;
         ensureAnimation();
         invalidate();
     }
@@ -85,14 +95,16 @@ public class EqualizerView extends View {
     private float idleHeight(int i) { return 0.14f + 0.20f * SHAPE[i]; }
 
     private void ensureAnimation() {
-        if (!animating && state != IDLE) {
+        if (!animating && state != IDLE && state != OFF && state != ERROR && state != WARN) {
             animating = true;
             postInvalidateOnAnimation();
         }
     }
 
     private int rampColor(float frac) {
-        int[] ramp = state == OFF ? RED_RAMP
+        int[] ramp = (state == OFF || state == ERROR) ? RED_RAMP
+                : state == WARN ? ORANGE_RAMP
+                : state == THINKING ? BLUE_RAMP
                 : (state == LISTENING || state == IDLE) ? GREEN_RAMP : RAMP;
         int idx = Math.round(Math.max(0f, Math.min(1f, frac)) * (ramp.length - 1));
         return ramp[idx];
@@ -140,7 +152,9 @@ public class EqualizerView extends View {
                     break;
                 }
                 case OFF:
-                    target = 0.10f + 0.08f * SHAPE[i];   // 꺼짐: 빨갛고 낮게 멈춤
+                case ERROR:
+                case WARN:
+                    target = 0.10f + 0.08f * SHAPE[i];   // 꺼짐/에러/경고: 낮게 멈춤
                     break;
                 default:
                     target = idleHeight(i);
@@ -153,7 +167,7 @@ public class EqualizerView extends View {
             float cx = slot * i + slot / 2f;
             float barH = heights[i] * maxBarH;
             int segs = Math.max(1, Math.round(barH / step));
-            int baseAlpha = state == IDLE ? 200 : state == OFF ? 235 : 255;
+            int baseAlpha = state == IDLE ? 200 : (state == OFF || state == ERROR || state == WARN) ? 235 : 255;
 
             // 막대: 기준선에서 위로 블록 쌓기
             for (int s = 0; s < segs; s++) {
@@ -177,7 +191,7 @@ public class EqualizerView extends View {
             }
         }
 
-        if ((state != IDLE && state != OFF) || moving) {
+        if ((state != IDLE && state != OFF && state != ERROR && state != WARN) || moving) {
             animating = true;
             postInvalidateOnAnimation();
         } else {

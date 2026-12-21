@@ -601,7 +601,7 @@ public class Lang {
         put("my","key_deleted","🗑 သိမ်းထားသော key ဖျက်ပြီးပါပြီ။ ယခု သိမ်းထားသော key မရှိပါ။");
         // 팝업 탭 토글 + 명령이 실행으로 넘어가지 않을 때 이유 (5.3)
         put("ko","popup_on","🟢 듣기 시작했어요. 말씀하세요. 팝업을 다시 누르면 꺼져요.");
-        put("ko","popup_off","🔴 듣기를 멈췄어요. 팝업을 다시 누르면 초록색으로 시작해요.");
+        put("ko","popup_off","🔴 듣기를 멈췄어요. 아이콘이 사라져요. 다시 시작하려면 KaiVoice 앱을 열어주세요.");
         put("ko","lang_fixed","선택한 언어로 고정해서 들어요: %s");
         put("ko","duplicate_cmd","같은 명령을 방금 처리했어요. 잠시 뒤 다시 말씀해 주세요.");
         put("ko","already_running","아직 실행 중이에요. 끝나면 다시 말씀해 주세요.");
@@ -609,7 +609,7 @@ public class Lang {
         put("ko","recog_error","⚠️ 음성 인식에 문제가 생겼어요. 다시 말씀해 주세요.");
         put("ko","recog_busy","⚠️ 음성 인식기가 바빠서 다시 준비하고 있어요. 잠시 뒤 말씀해 주세요.");
         put("en","popup_on","🟢 Listening started. Please speak. Tap the popup again to turn it off.");
-        put("en","popup_off","🔴 Listening stopped. Tap the popup again to start (green).");
+        put("en","popup_off","🔴 Listening stopped. The icon will disappear. Open KaiVoice to start again.");
         put("en","lang_fixed","Listening is fixed to your chosen language: %s");
         put("en","duplicate_cmd","I just handled that same command. Please say it again in a moment.");
         put("en","already_running","Still working on the last command. Please speak again when it finishes.");
@@ -617,10 +617,10 @@ public class Lang {
         put("en","recog_error","⚠️ Speech recognition hit a problem. Please say it again.");
         put("en","recog_busy","⚠️ The recognizer was busy, so I am resetting it. Please speak again in a moment.");
         put("ja","popup_on","🟢 聞き始めました。話してください。もう一度押すと止まります。");
-        put("ja","popup_off","🔴 聞くのを止めました。もう一度押すと緑色で始まります。");
+        put("ja","popup_off","🔴 聞くのを止めました。アイコンは消えます。再開するにはKaiVoiceアプリを開いてください。");
         put("ja","lang_fixed","選んだ言語で固定して聞いています：%s");
         put("my","popup_on","🟢 နားထောင်ခြင်း စတင်ပါပြီ။ ပြောပါ။ ထပ်နှိပ်လျှင် ရပ်ပါမယ်။");
-        put("my","popup_off","🔴 နားထောင်ခြင်း ရပ်လိုက်ပါပြီ။ ထပ်နှိပ်လျှင် အစိမ်းရောင်ဖြင့် ပြန်စပါမယ်။");
+        put("my","popup_off","🔴 နားထောင်ခြင်း ရပ်လိုက်ပါပြီ။ အိုင်ကွန် ပျောက်ပါမယ်။ ပြန်စရန် KaiVoice app ကို ဖွင့်ပါ။");
         put("my","lang_fixed","ရွေးထားသော ဘာသာဖြင့်သာ နားထောင်နေပါတယ် - %s");
         // 진단 기록 + 배터리 최적화 (5.4)
         put("ko","diag_title","🩺 진단 기록 · 배터리 절전 대응 (5.4)");

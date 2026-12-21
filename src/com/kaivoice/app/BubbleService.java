@@ -56,9 +56,14 @@ public class BubbleService extends Service {
     private KaiAvatarView islandAvatar;
     private WindowManager.LayoutParams islandLp;
     private ValueAnimator islandAnimator;
-    private FrameLayout circleBox;   // 팝업 + ✕ 버튼을 함께 담는 상자
+    private FrameLayout circleBox;   // 팝업 상자
     private FrameLayout circle;
     private EqualizerView circleEq;  // 팝업 안 이퀄라이저 (5.0)
+    private View statusLight;        // 5.5: 직사각형 오른쪽 위 상태 라이트
+    private static volatile int lightColor = Color.parseColor("#22C55E");
+    private static volatile long lastEqUiAt = 0;
+    private static volatile int lastEqUiState = -1;
+    private static volatile float lastEqUiLevel = -1f;
     private static volatile BubbleService instance;
     private static volatile int eqState = EqualizerView.IDLE;
     private static volatile float eqLevel = 0f;
@@ -104,12 +109,55 @@ public class BubbleService extends Service {
      * 실제 목소리 크기(onRmsChanged)를 알려주면 팝업 막대가 움직인다.
      * 서비스가 아직 없어도 마지막 상태를 기억해 팝업이 뜰 때 적용한다.
      */
+    /** 상태 라이트 색 (5.5): 듣는 중 초록, 작동 중 파랑, 에러 빨강, 알릴 것 주황 */
+    public static int lightColorFor(int state) {
+        switch (state) {
+            case EqualizerView.THINKING:
+            case EqualizerView.SPEAKING:
+                return Color.parseColor("#3B82F6");   // 작동 중 파랑
+            case EqualizerView.OFF:
+            case EqualizerView.ERROR:
+                return Color.parseColor("#EF4444");   // 꺼짐/에러 빨강
+            case EqualizerView.WARN:
+                return Color.parseColor("#F97316");   // 이상/알릴 것 주황
+            default:
+                return Color.parseColor("#22C55E");   // 듣는 중/대기 초록
+        }
+    }
+
+    public static void setStatusLight(int state) {
+        lightColor = lightColorFor(state);
+        BubbleService b = instance;
+        if (b != null) b.ui.post(b::applyLight);
+    }
+
+    private void applyLight() {
+        if (statusLight == null) return;
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(lightColor);
+        d.setStroke(Math.max(1, Math.round(dp(1) * 0.8f)),
+                Color.argb(220, 255, 255, 255));
+        statusLight.setBackground(d);
+    }
+
     public static void updateEqualizer(int state, float level) {
         eqState = state;
         eqLevel = level;
+        lightColor = lightColorFor(state);
+        // 5.5: onRmsChanged가 초당 수십 번 와도 UI 갱신은 100ms 간격으로 제한.
+        // 상태가 바뀔 때만 즉시 반영해 오버레이/화면 흔들림(띡띡)을 줄인다.
+        long now = System.currentTimeMillis();
+        boolean stateChanged = state != lastEqUiState;
+        if (!stateChanged && now - lastEqUiAt < 100
+                && Math.abs(level - lastEqUiLevel) < 0.04f) return;
+        lastEqUiAt = now;
+        lastEqUiState = state;
+        lastEqUiLevel = level;
         BubbleService b = instance;
         if (b != null && (b.circleEq != null || b.islandEq != null)) {
             b.ui.post(() -> {
+                b.applyLight();
                 if (b.circleEq != null) {
                     if (b.circleEq.getState() != state) b.circleEq.setState(state);
                     b.circleEq.setLevel(level);
@@ -192,6 +240,9 @@ public class BubbleService extends Service {
                                         ? EqualizerView.IDLE : eqState)
                                 : EqualizerView.OFF);
                     }
+                    lightColor = lightColorFor(listeningOn() ? eqState : EqualizerView.OFF);
+                    applyLight();
+                    if (circleBox != null) circleBox.setVisibility(View.VISIBLE);
                     return;
                 }
 
@@ -214,6 +265,15 @@ public class BubbleService extends Service {
                         new FrameLayout.LayoutParams(dp(54), dp(42));
                 eqParams.gravity = Gravity.CENTER;
                 circle.addView(circleEq, eqParams);
+                // 5.5: 상태 라이트 (직사각형 오른쪽 위 작은 동그라미)
+                statusLight = new View(this);
+                FrameLayout.LayoutParams lightParams =
+                        new FrameLayout.LayoutParams(dp(11), dp(11));
+                lightParams.gravity = Gravity.TOP | Gravity.END;
+                lightParams.setMargins(0, dp(5), dp(5), 0);
+                circle.addView(statusLight, lightParams);
+                lightColor = lightColorFor(listeningOn() ? eqState : EqualizerView.OFF);
+                applyLight();
                 FrameLayout.LayoutParams circleParams =
                         new FrameLayout.LayoutParams(dp(72), dp(58));
                 circleParams.gravity = Gravity.CENTER;
@@ -273,22 +333,29 @@ public class BubbleService extends Service {
                                             | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                                     startActivity(open);
                                 } else if (listeningOn()) {
-                                    // 탭해서 끄기: 빨개지며 멈추고, 팝업은 그대로 남는다
+                                    // 5.5: 탭해서 끄기: 이퀄라이저/라이트가 빨개지며 정지하고
+                                    // 잠시 뒤 아이콘(팝업)이 사라진다. 다시 시작은 앱을 열면 복원.
                                     getSharedPreferences("kaivoice", MODE_PRIVATE).edit()
                                             .putBoolean("listening_halted", true)
                                             .putBoolean("voice_mode_on", false)
-                                            .putBoolean("circle_dismissed", false)
+                                            .putBoolean("circle_dismissed", true)
                                             .apply();
                                     eqState = EqualizerView.OFF;
                                     eqLevel = 0f;
+                                    lightColor = lightColorFor(EqualizerView.OFF);
                                     if (circleEq != null) circleEq.setState(EqualizerView.OFF);
+                                    applyLight();
                                     DiagLog.init(BubbleService.this);
-                                    DiagLog.log("popup", "탭으로 듣기 끔");
+                                    DiagLog.log("popup", "탭으로 듣기 끔 -> 빨강 후 팝업 사라짐");
                                     MainActivity.stopFromPopup();
                                     Toast.makeText(BubbleService.this,
                                             langText("popup_off"),
                                             Toast.LENGTH_SHORT).show();
                                     showBubble(langText("popup_off"), false);
+                                    ui.postDelayed(() -> {
+                                        hideCircleView();
+                                        stopIfIdle();
+                                    }, 650);
                                 } else {
                                     // 탭해서 켜기: 초록색으로 듣기 시작
                                     getSharedPreferences("kaivoice", MODE_PRIVATE).edit()
@@ -297,6 +364,8 @@ public class BubbleService extends Service {
                                             .putBoolean("circle_dismissed", false)
                                             .apply();
                                     eqState = EqualizerView.LISTENING;
+                                    lightColor = lightColorFor(EqualizerView.LISTENING);
+                                    applyLight();
                                     if (circleEq != null) {
                                         circleEq.setState(EqualizerView.LISTENING);
                                         circleEq.setLevel(0.35f);
@@ -336,6 +405,7 @@ public class BubbleService extends Service {
             circleBox = null;
             circle = null;
             circleEq = null;
+            statusLight = null;
             circleLp = null;
         });
     }
@@ -452,6 +522,9 @@ public class BubbleService extends Service {
                             LinearLayout.LayoutParams.WRAP_CONTENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT));
 
+                    // 5.5: 창 크기는 내용 크기로 한 번만 정하고, 애니메이션은
+                    // 투명도/확대만 바꾼다. 매 프레임 updateViewLayout으로 크기를
+                    // 바꾸면 오버레이가 위아래로 흔들려 보였다.
                     islandLp = overlayParams(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H));
                     // 상단 중앙: 삼성 S24 전면 카메라(펀치홀) 바로 아래.
                     // 상태바와 겹치지 않게 상태바 높이 + 6dp 아래에 둔다.
@@ -472,13 +545,20 @@ public class BubbleService extends Service {
                 // 아이콘+이퀄라이저+여백을 뺀 만큼만 텍스트 폭 허용 (길면 아래로 늘어남)
                 islandText.setMaxWidth(maxW - dp(26 + 24 + 10 + 18));
 
-                // 목표 크기 측정
+                // 목표 크기 측정 후 창 크기를 한 번만 맞춘다 (고정 크기 + 가시성/투명도 토글)
                 island.measure(
                         View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
                         View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
                 int targetW = Math.max(dp(ISLAND_SMALL_W), island.getMeasuredWidth());
                 int targetH = Math.max(dp(ISLAND_SMALL_H), island.getMeasuredHeight());
-                animateIslandTo(targetW, targetH, 1f, fresh ? 460 : 340, false);
+                if (islandLp.width != targetW || islandLp.height != targetH) {
+                    islandLp.width = targetW;
+                    islandLp.height = targetH;
+                    island.setBackground(islandBackground(targetH));
+                    try { windowManager().updateViewLayout(island, islandLp); }
+                    catch (Exception ignored) { }
+                }
+                animateIslandTo(targetW, targetH, 1f, fresh ? 320 : 220, false);
 
                 ui.removeCallbacks(hideBubbleRunnable);
                 ui.postDelayed(hideBubbleRunnable, 9000);
@@ -493,33 +573,26 @@ public class BubbleService extends Service {
         }
     }
 
-    /** 알약 크기를 부드럽게 바꾼다. hide=true면 작아진 뒤 제거한다 */
+    /** 알약 표시/숨김 (5.5): 창 크기는 고정, 투명도와 살짝 확대만 애니메이션한다.
+     *  매 프레임 창 크기를 바꾸던 방식이 위아래 흔들림의 원인이었다. */
     private void animateIslandTo(int targetW, int targetH, float contentAlpha,
                                  long durationMs, boolean hide) {
         if (island == null || islandLp == null) return;
         if (islandAnimator != null) islandAnimator.cancel();
-        final int startW = islandLp.width;
-        final int startH = islandLp.height;
-        final float startAlpha = island.getChildCount() > 0
-                ? island.getChildAt(0).getAlpha() : 1f;
+        final float startAlpha = island.getAlpha();
+        final float endAlpha = hide ? 0f : 1f;
+        island.setVisibility(View.VISIBLE);
         islandAnimator = ValueAnimator.ofFloat(0f, 1f);
         islandAnimator.setDuration(durationMs);
-        // 커질 때는 살짝 튀는 느낌(다이나믹 아일랜드), 줄어들 때는 부드럽게
-        islandAnimator.setInterpolator(hide
-                ? new DecelerateInterpolator()
-                : new OvershootInterpolator(0.55f));
+        islandAnimator.setInterpolator(new DecelerateInterpolator());
         islandAnimator.addUpdateListener(anim -> {
-            if (island == null || islandLp == null) return;
+            if (island == null) return;
             float f = (Float) anim.getAnimatedValue();
-            islandLp.width = Math.round(startW + (targetW - startW) * f);
-            islandLp.height = Math.round(startH + (targetH - startH) * f);
-            island.setBackground(islandBackground(islandLp.height));
-            // 내용은 알약이 어느 정도 커진 뒤 나타난다 (줄어들 때는 먼저 사라짐)
-            float a = startAlpha + (contentAlpha - startAlpha)
-                    * Math.max(0f, Math.min(1f, hide ? f * 1.8f : (f - 0.25f) / 0.55f));
-            setIslandContentAlpha(a);
-            try { windowManager().updateViewLayout(island, islandLp); }
-            catch (Exception ignored) { }
+            island.setAlpha(startAlpha + (endAlpha - startAlpha) * f);
+            float scale = hide ? 1f - 0.08f * f : 0.92f + 0.08f * f;
+            island.setScaleX(scale);
+            island.setScaleY(scale);
+            setIslandContentAlpha(hide ? 1f - f : f);
         });
         islandAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
             private boolean cancelled = false;
@@ -656,6 +729,7 @@ public class BubbleService extends Service {
         circleBox = null;
         circle = null;
         circleEq = null;
+        statusLight = null;
         if (instance == this) instance = null;
         super.onDestroy();
     }
