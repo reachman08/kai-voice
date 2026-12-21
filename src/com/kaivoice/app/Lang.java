@@ -1,6 +1,9 @@
 package com.kaivoice.app;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -67,6 +70,137 @@ public class Lang {
     public static String nativeNameFor(String tag) {
         for (Entry e : ENTRIES) if (e.tag.equals(tag)) return e.nativeName;
         return tag;
+    }
+
+
+    // ---- 4.9: 모든 언어 인식률 ----
+    /** 앱 이름은 어느 언어로 말해도 원래 이름 그대로 나오는 경우가 많아 공통으로 힌트를 준다 */
+    private static final String[] APP_NAMES = {
+        "YouTube", "Google", "Chrome", "LINE", "KaiVoice", "WhatsApp", "Instagram",
+        "Facebook", "TikTok", "Spotify", "Netflix", "Gmail", "Google Maps", "Zoom", "Telegram"
+    };
+
+    /** 언어별 흔한 명령·앱 이름 힌트 (EXTRA_BIASING_STRINGS). 지원 기기에서만 동작한다. */
+    private static final Map<String, String[]> BIAS = new HashMap<>();
+    static {
+        BIAS.put("ko", new String[]{"유튜브","카카오톡","네이버","구글","크롬","라인","설정","열어줘","닫아줘",
+            "검색해줘","재생해줘","멈춰줘","보여줘","전화해줘","메시지","사진","음악","동영상","볼륨","밝기",
+            "종료","그만","예","아니오","결제","구매","삭제","전송","보내기","송금"});
+        BIAS.put("en", new String[]{"open","close","search","play","pause","stop","show me","call","message",
+            "photo","music","video","volume","brightness","settings","yes","no","pay","buy","delete","send"});
+        BIAS.put("ja", new String[]{"ユーチューブ","ライン","設定","開いて","閉じて","検索して","再生して",
+            "止めて","見せて","電話して","メッセージ","写真","音楽","動画","音量","明るさ","終了","はい","いいえ",
+            "支払い","購入","削除","送信"});
+        BIAS.put("zh", new String[]{"打开","关闭","搜索","播放","暂停","停止","给我看","打电话","消息","照片",
+            "音乐","视频","音量","亮度","设置","结束","是","否","付款","购买","删除","发送","微信","抖音"});
+        BIAS.put("es", new String[]{"abre","cierra","busca","reproduce","pausa","para","muéstrame","llama",
+            "mensaje","foto","música","video","volumen","brillo","ajustes","sí","no","pagar","comprar","borrar","enviar"});
+        BIAS.put("fr", new String[]{"ouvre","ferme","cherche","lis","pause","arrête","montre-moi","appelle",
+            "message","photo","musique","vidéo","volume","luminosité","réglages","oui","non","payer","acheter","supprimer","envoyer"});
+        BIAS.put("de", new String[]{"öffne","schließe","suche","spiele","Pause","Stopp","zeig mir","rufe an",
+            "Nachricht","Foto","Musik","Video","Lautstärke","Helligkeit","Einstellungen","ja","nein",
+            "bezahlen","kaufen","löschen","senden"});
+        BIAS.put("pt", new String[]{"abre","fecha","pesquisa","toca","pausa","para","mostra","liga","mensagem",
+            "foto","música","vídeo","volume","brilho","configurações","sim","não","pagar","comprar","apagar","enviar"});
+        BIAS.put("ru", new String[]{"открой","закрой","найди","включи","пауза","стоп","покажи","позвони",
+            "сообщение","фото","музыка","видео","громкость","яркость","настройки","да","нет",
+            "оплатить","купить","удалить","отправить"});
+        BIAS.put("ar", new String[]{"افتح","أغلق","ابحث","شغّل","إيقاف","توقف","أرني","اتصل","رسالة","صورة",
+            "موسيقى","فيديو","الصوت","السطوع","الإعدادات","نعم","لا","ادفع","اشتري","احذف","أرسل"});
+        BIAS.put("hi", new String[]{"खोलो","बंद करो","खोजो","चलाओ","रोको","दिखाओ","कॉल करो","संदेश","फोटो",
+            "संगीत","वीडियो","आवाज़","चमक","सेटिंग","हाँ","नहीं","भुगतान","खरीदो","हटाओ","भेजो"});
+        BIAS.put("vi", new String[]{"mở","đóng","tìm kiếm","phát","tạm dừng","dừng","cho xem","gọi điện",
+            "tin nhắn","ảnh","nhạc","video","âm lượng","độ sáng","cài đặt","có","không",
+            "thanh toán","mua","xóa","gửi","Zalo"});
+        BIAS.put("id", new String[]{"buka","tutup","cari","putar","jeda","berhenti","tampilkan","telepon",
+            "pesan","foto","musik","video","volume","kecerahan","pengaturan","ya","tidak",
+            "bayar","beli","hapus","kirim"});
+        BIAS.put("ms", new String[]{"buka","tutup","cari","mainkan","jeda","berhenti","tunjukkan","telefon",
+            "mesej","foto","muzik","video","kelantangan","kecerahan","tetapan","ya","tidak",
+            "bayar","beli","padam","hantar"});
+        BIAS.put("th", new String[]{"เปิด","ปิด","ค้นหา","เล่น","หยุดชั่วคราว","หยุด","แสดงให้ดู","โทร",
+            "ข้อความ","รูปภาพ","เพลง","วิดีโอ","เสียง","ความสว่าง","การตั้งค่า","ใช่","ไม่",
+            "จ่ายเงิน","ซื้อ","ลบ","ส่ง"});
+        BIAS.put("my", new String[]{"ဖွင့်ပါ","ပိတ်ပါ","ရှာပါ","ဖွင့်ပြပါ","ရပ်ပါ","ပြပါ","ဖုန်းခေါ်ပါ",
+            "စာတို","ဓာတ်ပုံ","သီချင်း","ဗီဒီယို","အသံ","အလင်း","ဆက်တင်","ဟုတ်ကဲ့","မဟုတ်ဘူး",
+            "ငွေပေးပါ","ဝယ်ပါ","ဖျက်ပါ","ပို့ပါ"});
+        BIAS.put("fil", new String[]{"buksan","isara","hanapin","i-play","i-pause","itigil","ipakita","tawagan",
+            "mensahe","larawan","musika","video","volume","liwanag","settings","oo","hindi",
+            "bayaran","bilhin","burahin","ipadala"});
+        BIAS.put("tr", new String[]{"aç","kapat","ara","oynat","duraklat","dur","göster","ara beni","mesaj",
+            "fotoğraf","müzik","video","ses","parlaklık","ayarlar","evet","hayır","öde","satın al","sil","gönder"});
+        BIAS.put("it", new String[]{"apri","chiudi","cerca","riproduci","pausa","ferma","mostrami","chiama",
+            "messaggio","foto","musica","video","volume","luminosità","impostazioni","sì","no",
+            "paga","acquista","elimina","invia"});
+        BIAS.put("nl", new String[]{"open","sluit","zoek","speel af","pauzeer","stop","laat zien","bel",
+            "bericht","foto","muziek","video","volume","helderheid","instellingen","ja","nee",
+            "betalen","kopen","verwijderen","verzenden"});
+        BIAS.put("pl", new String[]{"otwórz","zamknij","szukaj","odtwórz","pauza","stop","pokaż","zadzwoń",
+            "wiadomość","zdjęcie","muzyka","wideo","głośność","jasność","ustawienia","tak","nie",
+            "zapłać","kup","usuń","wyślij"});
+        BIAS.put("uk", new String[]{"відкрий","закрий","знайди","увімкни","пауза","стоп","покажи","зателефонуй",
+            "повідомлення","фото","музика","відео","гучність","яскравість","налаштування","так","ні",
+            "оплатити","купити","видалити","надіслати"});
+        BIAS.put("bn", new String[]{"খোলো","বন্ধ করো","খুঁজো","চালাও","থামাও","দেখাও","কল করো","বার্তা","ছবি",
+            "গান","ভিডিও","শব্দ","উজ্জ্বলতা","সেটিংস","হ্যাঁ","না","পেমেন্ট","কিনো","মুছে ফেলো","পাঠাও"});
+        BIAS.put("ur", new String[]{"کھولو","بند کرو","تلاش کرو","چلاؤ","روکو","دکھاؤ","کال کرو","پیغام","تصویر",
+            "موسیقی","ویڈیو","آواز","روشنی","ترتیبات","ہاں","نہیں","ادائیگی","خریدو","حذف کرو","بھیجو"});
+        BIAS.put("fa", new String[]{"باز کن","ببند","جستجو کن","پخش کن","مکث","توقف","نشان بده","تماس بگیر",
+            "پیام","عکس","موسیقی","ویدیو","صدا","روشنایی","تنظیمات","بله","نه","پرداخت","بخر","حذف کن","بفرست"});
+    }
+
+    /** 선택 언어(+감지 언어)의 명령 힌트 + 공통 앱 이름. 중복 제거, 최대 60개. */
+    public static ArrayList<String> biasingStringsFor(String tag, String detectedTag) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        String[] main = BIAS.get(localeFor(tag).getLanguage());
+        if (main != null) for (String w : main) out.add(w);
+        if (detectedTag != null && !detectedTag.isEmpty()) {
+            String[] det = BIAS.get(Locale.forLanguageTag(detectedTag).getLanguage());
+            if (det != null) for (String w : det) out.add(w);
+        }
+        for (String w : APP_NAMES) out.add(w);
+        ArrayList<String> list = new ArrayList<>(out);
+        return list.size() > 60 ? new ArrayList<>(list.subList(0, 60)) : list;
+    }
+
+    /** 언어 자동 감지가 고를 수 있는 언어 목록: 선택/폰 언어를 맨 앞에, 나머지는 지원 언어 전부 */
+    public static ArrayList<String> detectionAllowedTags(String tag) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        out.add(effectiveTag(tag));
+        for (Entry e : ENTRIES) if (!"auto".equals(e.tag)) out.add(e.tag);
+        return new ArrayList<>(out);
+    }
+
+    /** 감지된 언어 태그를 사람이 읽는 이름으로 (예: မြန်မာ · Burmese (my-MM)) */
+    public static String displayNameForTag(String tag) {
+        if (tag == null || tag.isEmpty()) return "";
+        for (Entry e : ENTRIES) {
+            if (e.tag.equals(tag)) return e.nativeName + " · " + e.englishName + " (" + tag + ")";
+        }
+        Locale l = Locale.forLanguageTag(tag);
+        String name = l.getDisplayLanguage(Locale.ENGLISH);
+        return (name.isEmpty() ? tag : name) + " (" + tag + ")";
+    }
+
+    /**
+     * 언어별 침묵 대기 시간 {완전 침묵, 가능 침묵, 최소 길이} (ms).
+     * 미얀마어·태국어·베트남어처럼 인식기가 말을 일찍 끊기 쉬운 언어는 더 기다리고,
+     * 예/아니오 대답이 긴 언어(미얀마어 등)도 확인 대답을 조금 더 기다린다.
+     */
+    public static int[] silenceMillis(String tag, boolean confirming) {
+        String lang = localeFor(tag).getLanguage();
+        boolean slow = lang.equals("my") || lang.equals("th") || lang.equals("vi")
+                || lang.equals("ar") || lang.equals("hi") || lang.equals("bn")
+                || lang.equals("ur") || lang.equals("fa") || lang.equals("km");
+        if (confirming) return slow ? new int[]{1600, 1100, 600} : new int[]{1200, 800, 500};
+        return slow ? new int[]{2800, 2200, 1200} : new int[]{2400, 1800, 1200};
+    }
+
+    /** 공백 없이 쓰는 언어(중국어·일본어·태국어·미얀마어 등)는 짧은 명령 판정을 글자 수로만 하면 불리하다 */
+    public static boolean noSpaceScript(String tag) {
+        String lang = localeFor(tag).getLanguage();
+        return lang.equals("zh") || lang.equals("ja") || lang.equals("th")
+                || lang.equals("my") || lang.equals("km") || lang.equals("lo");
     }
 
     // ---- UI 문구 ----
@@ -347,9 +481,14 @@ public class Lang {
         put("en","quiet_stopped","🔇 It was quiet, so I stopped listening. Tap the circle or the start button to give a command again.");
         put("en","popup_stopped","⏹ Stopped listening. Open the KaiVoice app to use it again.");
 
-        // 음성 인식 정확도 (4.8)
-        put("ko","asr_title","🎯 음성 인식 정확도 (4.8)");
-        put("ko","asr_desc","말이 끊기지 않게 조금 더 기다리고, 인식 후보를 여러 개 받아 가장 좋은 것을 골라요. 듣는 동안 들리는 말이 화면에 바로 보여요.");
+        // 음성 인식 정확도 (4.8) + 모든 언어 인식률 (4.9)
+        put("ko","asr_title","🎯 음성 인식 정확도 (4.9)");
+        put("ko","asr_desc","한국어뿐 아니라 모든 언어에서 잘 듣게 했어요. 언어별 흔한 명령·앱 이름을 힌트로 주고, 말이 끊기지 않게 기다리고, 인식 후보를 여러 개 받아 가장 좋은 것을 골라요. 듣는 동안 들리는 말이 화면에 바로 보여요.");
+        put("ko","asr_lang_detect","🌐 언어 자동 감지");
+        put("ko","asr_lang_detect_desc","기본은 켜져 있어요. 지원하는 폰(안드로이드 14 이상)에서는 말씀하시는 언어를 스스로 알아채서 그 언어로 들어요. 한국어 문장 속에 영어 앱 이름이 섞여도 괜찮아요. 끄면 위에서 고른 언어로만 들어요.");
+        put("ko","detected_lang","감지된 언어: %s");
+        put("ko","detected_lang_none","감지된 언어: 아직 없음 (말씀하시면 여기에 나와요)");
+        put("ko","lang_detect_unsupported","이 폰은 언어 자동 감지를 지원하지 않아요(안드로이드 14 이상 필요). 고른 언어로 듣고, AI 교정이 다른 언어도 도와줘요.");
         put("ko","asr_correct","AI로 인식 후보 교정하기");
         put("ko","asr_correct_desc","기본은 켜져 있어요. 인식 후보 여러 개를 AI가 문맥으로 보고 가장 그럴듯한 명령으로 바로잡아요. 앱 이름을 잘못 들었을 때 도움이 돼요. 끄면 가장 좋은 후보를 바로 실행해요.");
         put("ko","asr_correcting","✏️ 들은 말을 확인하고 있어요…");
@@ -361,8 +500,23 @@ public class Lang {
         put("ko","partial_heard","👂 듣는 중: %s");
         put("ko","lang_mismatch","⚠️ 인식 언어가 폰 언어와 달라요. 지금은 %s로 듣고, 폰 언어는 %s예요. 말씀하시는 언어와 다르면 인식이 떨어져요.");
         put("ko","recog_lang_info","지금 음성 인식 언어: %s · 폰 언어: %s");
-        put("en","asr_title","🎯 Speech recognition accuracy (4.8)");
-        put("en","asr_desc","It waits a little longer so speech is not cut off, takes several recognition candidates, and picks the best one. Words appear on screen while you speak.");
+        put("en","asr_title","🎯 Speech recognition accuracy (4.9)");
+        put("en","asr_desc","Tuned to listen well in every language, not just Korean. It hints common commands and app names in your language, waits so speech is not cut off, and picks the best of several candidates. Words appear on screen while you speak.");
+        put("en","asr_lang_detect","🌐 Auto-detect language");
+        put("en","asr_lang_detect_desc","On by default. On supported phones (Android 14+), it detects the language you speak and listens in that language. Mixing an English app name into another language is fine. Turn it off to listen only in the language chosen above.");
+        put("en","detected_lang","Detected language: %s");
+        put("en","detected_lang_none","Detected language: none yet (speak and it will show here)");
+        put("en","lang_detect_unsupported","This phone does not support language auto-detection (needs Android 14+). It listens in the chosen language, and AI correction still helps with other languages.");
+        put("ja","asr_title","🎯 音声認識の正確さ (4.9)");
+        put("ja","asr_lang_detect","🌐 言語の自動検出");
+        put("ja","asr_lang_detect_desc","初期設定はオンです。対応スマホ（Android 14以上）では、話す言語を自動で見分けてその言語で聞きます。オフにすると上で選んだ言語だけで聞きます。");
+        put("ja","detected_lang","検出された言語：%s");
+        put("ja","detected_lang_none","検出された言語：まだありません（話すとここに出ます）");
+        put("my","asr_title","🎯 အသံမှတ်သားမှု တိကျမှု (4.9)");
+        put("my","asr_lang_detect","🌐 ဘာသာစကား အလိုအလျောက် သိရှိရန်");
+        put("my","asr_lang_detect_desc","မူလအတိုင်း ဖွင့်ထားပါတယ်။ ပံ့ပိုးသော ဖုန်း (Android 14 နှင့်အထက်) တွင် ပြောသော ဘာသာစကားကို အလိုအလျောက် သိရှိ၍ ထိုဘာသာဖြင့် နားထောင်ပါမယ်။ ပိတ်ထားလျှင် အထက်တွင် ရွေးထားသော ဘာသာဖြင့်သာ နားထောင်ပါမယ်။");
+        put("my","detected_lang","သိရှိသော ဘာသာစကား - %s");
+        put("my","detected_lang_none","သိရှိသော ဘာသာစကား - မရှိသေးပါ (ပြောလိုက်လျှင် ဒီမှာ ပြပါမယ်)");
         put("en","asr_correct","Correct candidates with AI");
         put("en","asr_correct_desc","On by default. AI looks at several recognition candidates in context and fixes the most likely command, which helps when an app name is misheard. Turn it off to run the best candidate right away.");
         put("en","asr_correcting","✏️ Checking what I heard…");
