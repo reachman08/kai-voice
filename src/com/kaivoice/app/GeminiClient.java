@@ -19,6 +19,31 @@ public class GeminiClient {
     private static final String ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
 
+    /**
+     * 8.1: 한국어 명령 어휘/예시 힌트. 전사·교정 프롬프트에 짧게 넣는다.
+     * 7.6 교훈대로 규칙을 길게 늘이지 않고, 흔한 명령 표현과 실제로
+     * 오인식된 단어(검색창->설치창 등)만 짚어 준다.
+     */
+    private static boolean isKorean(String langEnglishName) {
+        return langEnglishName != null
+                && langEnglishName.toLowerCase(java.util.Locale.ROOT)
+                        .contains("korean");
+    }
+
+    private static String koreanHint(String langEnglishName) {
+        if (!isKorean(langEnglishName)) return "";
+        return "흔한 한국어 명령 예시: '유튜브 열어줘', '아래로 두번 내려', "
+            + "'아래로 두 칸 내려', '위로 세번 올려', '가운데 영상 재생해줘', "
+            + "'앞에 보이는 화면 재생', '일시정지', '유튜브 홈 화면으로 가', "
+            + "'유튜브 닫아줘', '뒤로 가기', '스킵 버튼 눌러줘', "
+            + "'검색창에서 지금 있는 거 지우고 로또 1등 후기 검색해줘'. "
+            + "자주 쓰는 어휘: 검색창, 일시정지, 재생, 스크롤, 홈 화면, "
+            + "스킵 버튼, 가운데 영상, 두번/세번/두 칸/세 칸 같은 횟수 표현. "
+            + "오인식 주의: '검색창'을 '설치창'이나 '서치창'으로 듣지 마. "
+            + "'유튜브'를 '유투브'로, '일시정지'를 '일시 정지'로 적지 마. "
+            + "횟수 표현(두번, 두 칸, 세번)은 빼먹지 말고 그대로 적어. ";
+    }
+
     private static String systemPrompt(String langEnglishName) {
         return "너는 안드로이드 폰을 세세하게 조작하는 에이전트야. 사용자의 목표와 현재 화면 상세 목록을 보고, "
             + "다음에 할 동작 하나만 JSON으로 답해. 다른 설명은 쓰지 마.\n"
@@ -55,7 +80,8 @@ public class GeminiClient {
             + "{\"action\":\"fail\",\"reason\":\"못 하는 이유\"}\n"
             + "규칙: 한 번에 동작 하나만. 앱을 열 때는 open_app, 시스템 설정은 open_settings를 먼저 써. "
             + "스크롤(scroll_down/scroll_up/세로 swipe)은 사용자가 아래로/위로/스크롤이라고 명시적으로 "
-            + "지시한 경우에만 해. 그 경우에도 딱 한 번만 스크롤하고 바로 done 해. "
+            + "지시한 경우에만 해. 그 경우에도 사용자가 말한 횟수만큼만(예: 두번/두 칸이면 "
+            + "두 번, 횟수를 말하지 않았으면 딱 한 번) 스크롤하고 바로 done 해. "
             + "앱 열기·검색 등 다른 목표에서는 절대로 자동으로 스크롤하지 마. "
             + "앱이 열렸으면 스크롤하지 말고 done 해. 사용자가 다음 지시를 할 때까지 기다려. "
             + "open_app/open_settings는 사용자가 앱이나 설정을 열라고 명확히 지시한 경우에만 써. "
@@ -193,6 +219,10 @@ public class GeminiClient {
             + "- 사용자가 말하지 않은 동작을 새로 추가하거나 명령을 바꾸지 마.\n"
             + "- 결제·삭제·전송 같은 중요한 단어는 어느 언어든 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
             + "- 애매하면 1번 후보를 그대로 쓰지 말고 [NO_SPEECH]라고 답해.\n"
+            + (isKorean(langEnglishName)
+                ? "- " + koreanHint(langEnglishName)
+                    + "후보의 '설치창/서치창'은 검색 문맥이면 '검색창'으로 바로잡아.\n"
+                : "")
             + "- 설명 없이 교정된 명령 한 줄만 답해.";
         String prompt = "최근 명령 기록(문맥 참고용):\n"
             + (recentHistory == null || recentHistory.trim().isEmpty() ? "(없음)" : recentHistory)
@@ -208,7 +238,7 @@ public class GeminiClient {
                 || (line.startsWith("“") && line.endsWith("”")))) {
             line = line.substring(1, line.length() - 1).trim();
         }
-        return line;
+        return KoreanFix.apply(line);   // 8.1 오인식 사전
     }
 
 
@@ -338,13 +368,14 @@ public class GeminiClient {
                                     String langEnglishName,
                                     boolean strictSelectedLanguage)
             throws Exception {
-        String prompt = strictSelectedLanguage
+        String prompt = (strictSelectedLanguage
             ? "이 녹음을 " + langEnglishName + "로 전사해줘. "
                 + "가장 가깝고 또렷한 목소리가 말한 내용 한 줄만 써줘. "
-                + "말소리가 없으면 [NO_SPEECH]라고 써줘."
+                + "말소리가 없으면 [NO_SPEECH]라고 써줘. "
             : "이 녹음을 들린 언어 그대로 전사해줘. "
                 + "가장 가깝고 또렷한 목소리가 말한 내용 한 줄만 써줘. "
-                + "말소리가 없으면 [NO_SPEECH]라고 써줘.";
+                + "말소리가 없으면 [NO_SPEECH]라고 써줘. ")
+            + koreanHint(langEnglishName);   // 8.1
         JSONObject body = new JSONObject();
         JSONArray parts = new JSONArray();
         parts.put(new JSONObject().put("inlineData", new JSONObject()
@@ -364,7 +395,7 @@ public class GeminiClient {
             line = line.substring(1, line.length() - 1).trim();
         }
         if (line.contains("[NO_SPEECH]")) return "";
-        return line;
+        return KoreanFix.apply(line);   // 8.1 오인식 사전
     }
 
     private static String transcribeOnce(String apiKey, byte[] wav,
@@ -401,6 +432,7 @@ public class GeminiClient {
                 + "배경 영상·텔레비전·주변 대화 소리는 무시하고, "
                 + "폰 가까이 목소리에 집중해. "
                 + "'일시정지/멈춰/정지' 지시가 들리면 '일시정지'라고 전사해. "
+                + koreanHint(langEnglishName)   // 8.1 한국어 어휘/예시
                 + "애매해도 가까운 목소리가 말한 내용은 들린 그대로 적어. "
                 + "가까운 목소리가 전혀 없고 배경 소리뿐일 때만 "
                 + "[NO_SPEECH]라고 답해. 설명 없이 전사 한 줄만 답해.";
@@ -430,7 +462,7 @@ public class GeminiClient {
             line = line.substring(1, line.length() - 1).trim();
         }
         if (line.contains("[NO_SPEECH]")) return "";
-        return line;
+        return KoreanFix.apply(line);   // 8.1 오인식 사전
     }
 
     private static String generateText(String apiKey, String system, String prompt,

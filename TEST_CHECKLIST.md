@@ -97,3 +97,26 @@ plainly what is unverified — do not send silently.
       (service window placement uses the same TIP_DP).
 - [ ] Cursor movement/click behaviour unchanged from 7.8; no other
       logic touched in this version.
+
+## 8.1 additions (scroll count request, 2026-12-22 01:11 JST)
+- [ ] "아래로 두번 내려" / "아래로 두 번 내려" / "아래로 두 칸 내려"
+      scroll exactly twice with an interval between gestures; the
+      completion bubble shows the actual count ("2번 내렸어요.").
+- [ ] "세번 내려", "위로 두번 올려", "위로 세 칸 올려" work the same
+      (up direction included); digit forms ("3번", "2칸") parse too.
+- [ ] Korean numerals parse: 한/두/세/네/다섯/여섯/일곱/여덟/아홉/열,
+      열한~열아홉, 스물, with 번/회/칸; "이번" is not read as a count.
+- [ ] No count spoken -> exactly one scroll, as before (6.1 rule);
+      never scroll before instructed or beyond the instructed count.
+- [ ] Agent loop scroll guard allows up to the instructed count and
+      blocks beyond it; compound goals keep the same limit.
+- [ ] Count is capped at 20; stop request interrupts remaining scrolls;
+      repeated gesture failure stops instead of looping.
+- [ ] Korean transcription/correction prompts carry short command
+      examples and vocabulary hints (검색창, 일시정지, 아래로 두번/두 칸
+      내려, 홈 화면, 스킵 버튼, 가운데 영상) without lengthening the
+      rule list that caused empty transcriptions in 7.6.
+- [ ] Misrecognition dictionary fixes 설치창/서치창->검색창 (not in
+      app-install context), 유투브->유튜브, 일시 정지->일시정지 etc.,
+      applied after transcription and at candidate cleanup; search
+      terms/proper nouns are not rewritten.

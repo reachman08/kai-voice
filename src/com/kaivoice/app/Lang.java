@@ -90,6 +90,9 @@ public class Lang {
     static {
         BIAS.put("ko", new String[]{"일시정지","일시정지해줘","멈춰","정지","유튜브","카카오톡","네이버","구글","크롬","라인","설정","열어줘","닫아줘",
             "검색해줘","재생해줘","멈춰줘","보여줘","전화해줘","메시지","사진","음악","동영상","볼륨","밝기",
+            // 8.1: 한국어 명령 어휘/횟수 표현 힌트 강화
+            "검색창","아래로 내려","위로 올려","두번","세번","두 칸","세 칸","홈 화면","뒤로 가기",
+            "스킵 버튼","가운데 영상","앞에 보이는 화면","스크롤",
             "종료","그만","예","아니오","결제","구매","삭제","전송","보내기","송금"});
         BIAS.put("en", new String[]{"open","close","search","play","pause","stop","show me","call","message",
             "photo","music","video","volume","brightness","settings","yes","no","pay","buy","delete","send"});
@@ -761,6 +764,16 @@ public class Lang {
         put("ja","scroll_up_done","一度だけ上にスクロールしました。もっと上げるにはもう一度言ってください。");
         put("my","scroll_down_done","တစ်ကြိမ် အောက်သို့ ဆွဲချပြီးပါပြီ။ ထပ်ဆွဲချရန် ပြန်ပြောပါ။");
         put("my","scroll_up_done","တစ်ကြိမ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။ ထပ်ဆွဲတင်ရန် ပြန်ပြောပါ။");
+
+        // 8.1: 횟수만큼 스크롤 완료 (실제 실행 횟수 표시)
+        put("ko","scroll_down_done_n","%d번 내렸어요.");
+        put("ko","scroll_up_done_n","%d번 올렸어요.");
+        put("en","scroll_down_done_n","Scrolled down %d times.");
+        put("en","scroll_up_done_n","Scrolled up %d times.");
+        put("ja","scroll_down_done_n","%d回下にスクロールしました。");
+        put("ja","scroll_up_done_n","%d回上にスクロールしました。");
+        put("my","scroll_down_done_n","%d ကြိမ် အောက်သို့ ဆွဲချပြီးပါပြီ။");
+        put("my","scroll_up_done_n","%d ကြိမ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။");
 
 
         // 6.6: 사진/화면 비전 + 감성 필터

@@ -3434,7 +3434,10 @@ public class MainActivity extends Activity {
         ArrayList<String> texts = new ArrayList<>();
         ArrayList<Float> scoreList = new ArrayList<>();
         for (int i = 0; i < rawTexts.size(); i++) {
-            String tx = rawTexts.get(i) == null ? "" : rawTexts.get(i).trim();
+            // 8.1: 한국어 오인식 사전 (설치창->검색창 등). 전사 경로와
+            // 폰 음성 인식 폴백 경로 모두 여기서 한 번 더 바로잡는다.
+            String tx = rawTexts.get(i) == null ? ""
+                    : KoreanFix.apply(rawTexts.get(i).trim());
             if (tx.isEmpty() || texts.contains(tx)) continue;
             texts.add(tx);
             scoreList.add(rawScores != null && i < rawScores.length ? rawScores[i] : -1f);
@@ -4453,7 +4456,7 @@ public class MainActivity extends Activity {
         }));
     }
 
-    // ---------- 스크롤 한 번만 (6.1) ----------
+    // ---------- 스크롤: 지시한 횟수만큼 (6.1 한 번, 8.1 횟수) ----------
 
     /** 목표에 스크롤 지시가 들어 있는지: 1=아래로, -1=위로, 0=없음 */
     private int scrollDirection(String goal) {
@@ -4479,6 +4482,26 @@ public class MainActivity extends Activity {
                 || compact.equals("올려") || compact.equals("위로")
                 || (compact.endsWith("올려") && compact.length() <= 20
                     && !compact.contains("올려가"));
+        // 8.1: 횟수 표현이 붙은 형태도 스크롤 지시다.
+        // "아래로 두번", "두번 내려", "내려 두번", "위로 3번", "세번 올려",
+        // "스크롤 두번 해줘", "scroll twice" 등. 예전에는 "아래로 두번"처럼
+        // 내려/올려 동사가 없으면 방향을 못 읽어 한 번만 내리거나
+        // 아예 작동하지 않았다.
+        if (ScrollCount.hasCount(goal) && compact.length() <= 30
+                && !compact.contains("내려가") && !compact.contains("올려가")) {
+            boolean downCount = compact.contains("아래로")
+                    || compact.contains("밑으로")
+                    || compact.contains("내려")
+                    || (compact.contains("스크롤")
+                        && !compact.contains("위로") && !compact.contains("올려"))
+                    || (g.contains("scroll") && !g.contains("scroll up"));
+            boolean upCount = compact.contains("위로")
+                    || compact.contains("올려")
+                    || g.contains("scroll up");
+            if (upCount && !downCount) return -1;
+            if (downCount) return 1;
+            if (upCount) return -1;
+        }
         if (upShort && !downShort) return -1;
         if (downShort) return 1;
         // 6.7: "아래로 내려가자" 같은 대화가 아니라 명시적 스크롤 지시만 인정한다.
@@ -4514,6 +4537,16 @@ public class MainActivity extends Activity {
                 "click", "tap", "開いて", "検索", "再生", "打开", "搜索", "播放"};
         for (String w : other) if (g.contains(w)) return false;
         return g.length() <= 40;
+    }
+
+    /** 8.1: 스크롤 완료 말풍선. 실제로 실행한 횟수를 그대로 표시한다. */
+    private String scrollDoneMessage(boolean forward, int doneCount) {
+        if (doneCount <= 1) {
+            return t(forward ? "scroll_down_done" : "scroll_up_done");
+        }
+        return String.format(Locale.getDefault(),
+                t(forward ? "scroll_down_done_n" : "scroll_up_done_n"),
+                doneCount);
     }
 
     private boolean isScrollAction(String type, JSONObject a) {
@@ -4930,8 +4963,10 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 순수 스크롤 명령은 에이전트 루프 없이 한 번의 제스처만 실행한다 (6.1).
-     * 루프가 같은 스크롤을 반복하거나, 지시 전에 미리 내리는 일이 없다.
+     * 순수 스크롤 명령은 에이전트 루프 없이 로컬 제스처로 실행한다 (6.1).
+     * 8.1: "아래로 두번/두 칸 내려", "세번 올려"처럼 횟수를 말하면
+     * 간격을 두고 그 횟수만큼 실행한다. 횟수가 없으면 한 번이다.
+     * 지시 전에 미리 내리거나 지시보다 더 내리는 일은 없다.
      */
     private void handleScrollCommand(String goal, boolean bubbleShown) {
         PilotAccessibilityService svc = PilotAccessibilityService.instance;
@@ -4950,17 +4985,52 @@ public class MainActivity extends Activity {
             return;
         }
         boolean forward = scrollDirection(goal) > 0;
+        int count = ScrollCount.parse(goal);
+        int requested = ScrollCount.parseRequested(goal);
+        stopRequested.set(false);
         stopListeningOnly();
         saveHistory(goal);
         showHeardBubbleOnce(goal);
         setEq(EqualizerView.THINKING);
         setStatus(t("running"));
         appendLog("↕ " + goal);
-        DiagLog.log("scroll", "순수 스크롤 명령 forward=" + forward + ": " + goal);
+        DiagLog.log("scroll", "순수 스크롤 명령 forward=" + forward
+                + " count=" + count + " requested=" + requested + ": " + goal);
         new Thread(() -> {
-            boolean ok = svc.scrollOnce(forward);
+            int doneCount = 0;
+            int failStreak = 0;
+            for (int i = 1; i <= count; i++) {
+                if (stopRequested.get()) {
+                    DiagLog.log("scroll", "스크롤 중단 요청 done=" + doneCount
+                            + "/" + count);
+                    break;
+                }
+                if (svc.scrollOnce(forward)) {
+                    doneCount++;
+                    failStreak = 0;
+                } else {
+                    failStreak++;
+                    DiagLog.log("scroll", "스크롤 실패 " + i + "/" + count
+                            + " done=" + doneCount);
+                    if (failStreak >= 2) break;   // 계속 실패하면 멈춘다
+                }
+                DiagLog.log("scroll", "스크롤 실행 " + i + "/" + count
+                        + " forward=" + forward + " done=" + doneCount);
+                if (i < count) {
+                    // 제스처(600ms)가 끝난 뒤 화면이 자리 잡을 간격.
+                    // 간격 없이 연속으로 그으면 한 번의 큰 스크롤처럼
+                    // 합쳐지거나 관성으로 더 미끄러진다.
+                    try {
+                        Thread.sleep(700);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+            boolean ok = doneCount > 0;
             running.set(false);
-            String msg = ok ? t(forward ? "scroll_down_done" : "scroll_up_done")
+            String msg = ok ? scrollDoneMessage(forward, doneCount)
                     : "❌ " + t("not_heard");
             ui.post(() -> {
                 setStatus(msg);
@@ -5070,7 +5140,7 @@ public class MainActivity extends Activity {
         // 6.6: 사진/화면 비전과 감성 편집은 접근성 루프보다 먼저 처리한다.
         // 사진 분석은 접근성이 없어도 되고, 화면 캡처만 접근성이 필요하다.
         if (handleVisionGoal(goal, bubbleShown)) return;
-        // 6.1: 순수 스크롤은 API 키 없이도 한 번만 바로 실행
+        // 6.1/8.1: 순수 스크롤은 API 키 없이도 지시 횟수만큼 바로 실행
         if (isPureScrollGoal(goal)) { handleScrollCommand(goal, bubbleShown); return; }
         // 7.9: 검색은 제어 명령을 모두 거친 뒤에만 (명시 검색/순수 명사구).
         if (handleSearchGoal(goal)) return;
@@ -5160,9 +5230,11 @@ public class MainActivity extends Activity {
         int failCount = 0;
         int invalidCount = 0;
         String lastReason = "";
-        // 6.1: 스크롤은 사용자가 명시적으로 지시한 경우에만, 명령당 한 번만.
-        // 앱 열기 등 다른 목표에서 자동으로 내리지 않는다.
+        // 6.1/8.1: 스크롤은 사용자가 명시적으로 지시한 경우에만,
+        // 지시한 횟수만큼만(횟수 없으면 한 번). 앱 열기 등 다른
+        // 목표에서 자동으로 내리지 않는다.
         boolean scrollAllowed = scrollDirection(goal) != 0;
+        int scrollLimit = scrollAllowed ? ScrollCount.parse(goal) : 0;
         int scrollCount = 0;
         int executedOkCount = 0;      // 7.3: 동작 없이 done 방지
         int emptyDoneCount = 0;
@@ -5184,21 +5256,24 @@ public class MainActivity extends Activity {
             String type = action.optString("action", "wait");
             String reason = action.optString("reason", "");
             appendLog("[" + step + "] " + type + (reason.isEmpty() ? "" : " - " + reason));
-            // 6.1 스크롤 가드: 지시 없는 스크롤/두 번째 스크롤은 실행하지 않는다
-            if (isScrollAction(type, action) && (!scrollAllowed || scrollCount >= 1)
+            // 6.1/8.1 스크롤 가드: 지시 없는 스크롤/지시 횟수를 넘는
+            // 스크롤은 실행하지 않는다
+            if (isScrollAction(type, action)
+                    && (!scrollAllowed || scrollCount >= scrollLimit)
                     && !action.optBoolean("_invalid", false)) {
                 blockedScrollCount++;
                 DiagLog.log("scroll", "스크롤 차단 allowed=" + scrollAllowed
-                        + " count=" + scrollCount + " type=" + type);
-                appendLog("↕ 스크롤은 지시했을 때 한 번만 해요. 건너뜁니다.");
+                        + " count=" + scrollCount + " limit=" + scrollLimit
+                        + " type=" + type);
+                appendLog("↕ 스크롤은 지시한 횟수만큼만 해요. 건너뜁니다.");
                 if (blockedScrollCount >= 2) {
                     return scrollCount >= 1
-                            ? t(scrollDirection(goal) > 0
-                                    ? "scroll_down_done" : "scroll_up_done")
+                            ? scrollDoneMessage(scrollDirection(goal) > 0,
+                                    scrollCount)
                             : t("done");
                 }
                 history.append(step).append(":").append(type)
-                        .append(" (차단됨: 스크롤은 사용자가 지시했을 때 한 번만. ")
+                        .append(" (차단됨: 스크롤은 사용자가 지시한 횟수만큼만. ")
                         .append("스크롤하지 말고 목표를 마치거나 done 해); ");
                 lastReason = reason;
                 Thread.sleep(300);
