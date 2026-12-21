@@ -2,8 +2,12 @@
 set -e
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/android-build/jdk-17.0.21.1+2}"
 export PATH="$JAVA_HOME/bin:$PATH"
-BT="${BUILD_TOOLS:-$HOME/workspace/tools/android-build/sdk/build-tools/34.0.0}"
+BT="${BUILD_TOOLS:-${ANDROID_HOME:+$ANDROID_HOME/build-tools/34.0.0}}"
+BT="${BT:-$HOME/workspace/tools/android-build/sdk/build-tools/34.0.0}"
+ANDROID_JAR="${ANDROID_JAR:-${ANDROID_HOME:+$ANDROID_HOME/platforms/android-34/android.jar}}"
 ANDROID_JAR="${ANDROID_JAR:-$HOME/workspace/tools/android-build/sdk/platforms/android-34/android.jar}"
+if [ ! -x "$BT/aapt2" ] && [ -n "$ANDROID_HOME" ]; then BT="$ANDROID_HOME/build-tools/34.0.0"; fi
+if [ ! -f "$ANDROID_JAR" ] && [ -n "$ANDROID_HOME" ]; then ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"; fi
 cd "$(dirname "$0")"
 rm -rf build && mkdir -p build/gen build/classes build/dex
 
