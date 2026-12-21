@@ -21,7 +21,6 @@ import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 /**
  * 다른 앱 위에 뜨는 작은 팝업 + 말풍선 (4.2, 디자인 5.0, 5.1 아이보리·얇은 말풍선).
@@ -206,14 +205,38 @@ public class BubbleService extends Service {
     }
 
     private WindowManager.LayoutParams overlayParams(int w, int h) {
-        return new WindowManager.LayoutParams(
+        return overlayParams(w, h, false);
+    }
+
+    /**
+     * 오버레이 창 파라미터.
+     * fullScreen=true(다이나믹 아일랜드 전용, 5.8): FLAG_LAYOUT_IN_SCREEN |
+     * FLAG_LAYOUT_NO_LIMITS 를 켜서 y 좌표가 상태바 아래가 아닌 화면 물리
+     * 최상단(카메라 펀치홀 영역 포함) 기준으로 계산되게 한다.
+     * 기존에는 이 플래그가 없어 오버레이 좌표 원점이 상태바 아래였는데도
+     * y에 상태바 높이를 또 더해, 말풍선이 카메라에서 상태바 높이만큼 더
+     * 아래 애매한 위치에 떴다. layoutInDisplayCutoutMode=SHORT_EDGES로
+     * 컷아웃 영역까지 레이아웃을 허용한다.
+     */
+    private WindowManager.LayoutParams overlayParams(int w, int h, boolean fullScreen) {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        if (fullScreen) {
+            flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        }
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 w, h,
                 Build.VERSION.SDK_INT >= 26
                         ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                         : WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                flags,
                 PixelFormat.TRANSLUCENT);
+        if (fullScreen && Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return lp;
     }
 
     // ---------- 작은 팝업 (살짝 직사각형 유리) ----------
@@ -351,9 +374,8 @@ public class BubbleService extends Service {
                                     DiagLog.init(BubbleService.this);
                                     DiagLog.log("popup", "탭으로 듣기 끔 -> 빨강 후 팝업 사라짐");
                                     MainActivity.stopFromPopup();
-                                    Toast.makeText(BubbleService.this,
-                                            langText("popup_off"),
-                                            Toast.LENGTH_SHORT).show();
+                                    // 5.8: 같은 메시지를 토스트와 말풍선으로
+                                    // 중복 표시하지 않는다. 말풍선만 보여준다.
                                     showBubble(langText("popup_off"), false);
                                     ui.postDelayed(() -> {
                                         hideCircleView();
@@ -384,9 +406,8 @@ public class BubbleService extends Service {
                                         startActivity(open);
                                     } else {
                                         DiagLog.log("popup", "탭으로 듣기 시작 (직접)");
-                                        Toast.makeText(BubbleService.this,
-                                                langText("popup_on"),
-                                                Toast.LENGTH_SHORT).show();
+                                        // 5.8: 토스트 대신 말풍선만
+                                        showBubble(langText("popup_on"), false);
                                     }
                                 }
                                 return true;
@@ -528,9 +549,10 @@ public class BubbleService extends Service {
                     // 5.5: 창 크기는 내용 크기로 한 번만 정하고, 애니메이션은
                     // 투명도/확대만 바꾼다. 매 프레임 updateViewLayout으로 크기를
                     // 바꾸면 오버레이가 위아래로 흔들려 보였다.
-                    islandLp = overlayParams(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H));
+                    islandLp = overlayParams(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H), true);
                     // 상단 중앙: 삼성 S24 전면 카메라(펀치홀) 바로 아래.
-                    // 5.6: 상태바와 겹치지 않는 최소 여백(2dp)만 두고 카메라에 가깝게 붙인다.
+                    // 5.8: fullScreen 좌표계라 y는 화면 물리 최상단 기준이다.
+                    // 상태바 높이 + 2dp = 카메라(상태바 영역 안) 바로 아래.
                     islandLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
                     islandLp.y = statusBarHeight() + dp(ISLAND_TOP_GAP_DP);
                     island.setBackground(islandBackground(dp(ISLAND_SMALL_H)));
