@@ -217,6 +217,7 @@ public class MainActivity extends Activity {
     private volatile long lastPartialUiAt = 0;
     private volatile String lastPartialText = "";
     private volatile int confirmListenAttempts = 0;
+    private volatile int confirmEmptyCount = 0;
     // 6.0: 직접 녹음 중단 신호와 전사 중 표시 (전사 중에는 재청취하지 않음)
     private final AtomicBoolean recorderStop = new AtomicBoolean(false);
     private final AtomicBoolean transcribing = new AtomicBoolean(false);
@@ -917,6 +918,15 @@ public class MainActivity extends Activity {
         guardCard.addView(deleteVoiceBtn);
         refreshVoiceStatus();
         root.addView(guardCard);
+        // 8.5: 음성 등록이 없으면 설정에서 등록 안내 말풍선 1회.
+        if (enrolledPitch() <= 0
+                && !prefs.getBoolean("enroll_guide_shown", false)) {
+            prefs.edit().putBoolean("enroll_guide_shown", true).apply();
+            ui.postDelayed(() -> addBubble(
+                    "내 목소리 등록을 하면 영상 소리와 더 잘 구분해요. "
+                    + "설정의 '내 목소리 등록하기'를 눌러 주세요.", false), 800);
+            DiagLog.log("voice", "음성 등록 안내 말풍선 1회");
+        }
 
         // 4.0 카드: GitHub 자동 업데이트 + 화면 꺼짐 청취 + 미디어 제어
         LinearLayout v4Card = card();
@@ -3511,7 +3521,19 @@ public class MainActivity extends Activity {
                     addBubble(t("not_heard"), false);
                 }
                 appendLog("🗣 " + emptyMsg);
-                if (confirmLatch != null) restartListeningForConfirm();
+                if (confirmLatch != null) {
+                    // 8.5: 위험 확인 빈 전사는 최대 2회. 그 뒤 취소하고
+                    // 일반 듣기로 돌아간다 (무한 확인 금지).
+                    if (++confirmEmptyCount >= 2) {
+                        DiagLog.log("confirm",
+                                "확인 빈 전사 2회, 취소하고 일반 듣기 복귀");
+                        addBubble("확인 대답을 못 들어서 취소했어요.", false);
+                        answerConfirm(false);
+                        restartListening(800);
+                    } else {
+                        restartListeningForConfirm();
+                    }
+                }
                 else restartListening(800);
                 return;
             }
@@ -3980,6 +4002,16 @@ public class MainActivity extends Activity {
                         String.format(Locale.getDefault(),
                                 t("unclear_command"), text),
                         "quotedMention");
+                return;
+            }
+            // 8.5: 짧고 애매한 오인식("미나이 다다")은 실행하지 않고
+            // 다시 듣는다. 유튜브 화면의 검색어 명사구는 예외.
+            if (SafetyGuard.ambiguousShort(text) && !youtubeForeground()) {
+                commandGuard.remove(text);
+                blockHeardCommand(text,
+                        String.format(Locale.getDefault(),
+                                t("unclear_command"), text),
+                        "ambiguousShort");
                 return;
             }
             DiagLog.log("voice", "애매한 지시지만 주인 증거로 실행 시도: " + text);
@@ -4920,6 +4952,7 @@ public class MainActivity extends Activity {
         speak(question);
         confirmAnswer = null;
         confirmListenAttempts = 0;
+        confirmEmptyCount = 0;
         CountDownLatch latch = new CountDownLatch(1);
         confirmLatch = latch;
         ui.post(() -> confirmDialog = new AlertDialog.Builder(this)
@@ -6106,6 +6139,14 @@ public class MainActivity extends Activity {
                 appendLog("❌ " + reason);
                 return t("not_heard");
             }
+            // 8.5: 명시 받아쓰기/검색/전송 지시가 아니면 에이전트의
+            // 입력·전송 동작 금지. 오인식이 검색창 입력으로 번진 사례 방지.
+            if (SafetyGuard.blocksTextAction(goal, type, action.toString())) {
+                DiagLog.log("agent", "입력/전송 차단 type=" + type
+                        + " goal=" + goal);
+                return "❌ 입력하라는 지시로 들리지 않아서 입력하지 않았어요. "
+                        + "검색이나 입력을 원하시면 그렇게 말씀해 주세요.";
+            }
             // 7.7: 같은 목표에서는 위험 동작 확인을 한 번만 묻는다.
             if (isRisky(action) && guardRisky()
                     && !goal.equals(riskyConfirmedGoal)) {
@@ -6160,6 +6201,7 @@ public class MainActivity extends Activity {
     private boolean confirmRiskyByVoice(String reason) throws InterruptedException {
         confirmAnswer = null;
         confirmListenAttempts = 0;
+        confirmEmptyCount = 0;
         CountDownLatch latch = new CountDownLatch(1);
         confirmLatch = latch;
         String question = t("confirm_msg") + (reason.isEmpty() ? "" : " " + reason);

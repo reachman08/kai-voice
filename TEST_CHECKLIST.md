@@ -194,3 +194,14 @@ plainly what is unverified — do not send silently.
       reason in plain Korean (wrong key / quota with wait time /
       server busy / connection blocked / network). Quota failure
       records Groq cooldown; success clears it.
+
+## 8.5 additions (stability, 2026-12-22 log)
+- [ ] Ambiguous short misrecognition ("미나이 다다") is not executed;
+      bubble asks to say again and listening resumes. YouTube search
+      noun phrases still search.
+- [ ] Agent type/set_text/clear_text and send/submit clicks are
+      blocked unless the goal explicitly asks to type/search/send.
+- [ ] Risky confirmation: empty transcription at most twice, then
+      cancelled and normal listening resumes; no infinite confirm.
+- [ ] No voice enrollment (enrolledPitch=-1): settings shows the
+      enrollment guide bubble once only.
