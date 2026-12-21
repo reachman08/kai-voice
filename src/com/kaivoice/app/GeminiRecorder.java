@@ -67,6 +67,10 @@ public class GeminiRecorder {
         public boolean ownerEvidence = false;
         public boolean proximalEvidence = false;
         public boolean pitchEvidence = false;
+        // 6.8: 일시정지 최우선 확인용 낮은 문턱 증거. ownerEvidence가
+        // 약해도 미디어 재생 중 이 증거가 있으면 전사해서 "일시정지"
+        // 계열인 경우에만 실행한다. 다른 명령은 실행하지 않는다.
+        public boolean pauseProbeEvidence = false;
         public float onsetRatio = 0f;         // onset 음량 / 배경 기준선
         public float peakRatio = 0f;          // 최대 음량 / 배경 기준선
         public String evidenceReason = "none";
@@ -460,6 +464,7 @@ public class GeminiRecorder {
                     + " onsetWaitMs=" + result.onsetWaitMs
                     + " otherSoundCandidates=" + result.otherSoundCandidates
                     + " ownerEvidence=" + result.ownerEvidence
+                    + " pauseProbeEvidence=" + result.pauseProbeEvidence
                     + " proximalEvidence=" + result.proximalEvidence
                     + " pitchEvidence=" + result.pitchEvidence
                     + " onsetRatio=" + String.format(java.util.Locale.US, "%.2f", result.onsetRatio)
@@ -516,6 +521,17 @@ public class GeminiRecorder {
         boolean quietProximity =
                 (result.onsetRatio >= 1.8 && result.onsetRms >= 0.008f)
                 || (result.peakRatio >= 1.8 && result.maxRms >= 0.016f);
+        // 6.8 일시정지 확인 문턱: 일반 명령보다 낮다. 영상 소리보다
+        // 조금이라도 갑자기 커진 근접 소리면 전사해서 일시정지인지
+        // 확인한다. 음높이가 확실히 다르고 근접성도 약하면 제외한다.
+        boolean pauseProximity =
+                (result.onsetRatio >= 1.45 && result.onsetRms >= 0.014f)
+                || (result.peakRatio >= 1.60 && result.maxRms >= 0.030f)
+                || result.proximalEvidence
+                || (result.pitchEvidence && moderateProximity);
+        result.pauseProbeEvidence = mediaPlayingAtStart && pauseProximity
+                && !(pitchMismatch && !result.proximalEvidence
+                        && result.peakRatio < 2.2);
         if (pitchMismatch) {
             result.ownerEvidence = false;
             result.evidenceReason = "pitchMismatch";

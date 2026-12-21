@@ -88,12 +88,12 @@ public class Lang {
     /** 언어별 흔한 명령·앱 이름 힌트 (EXTRA_BIASING_STRINGS). 지원 기기에서만 동작한다. */
     private static final Map<String, String[]> BIAS = new HashMap<>();
     static {
-        BIAS.put("ko", new String[]{"유튜브","카카오톡","네이버","구글","크롬","라인","설정","열어줘","닫아줘",
+        BIAS.put("ko", new String[]{"일시정지","일시정지해줘","멈춰","정지","유튜브","카카오톡","네이버","구글","크롬","라인","설정","열어줘","닫아줘",
             "검색해줘","재생해줘","멈춰줘","보여줘","전화해줘","메시지","사진","음악","동영상","볼륨","밝기",
             "종료","그만","예","아니오","결제","구매","삭제","전송","보내기","송금"});
         BIAS.put("en", new String[]{"open","close","search","play","pause","stop","show me","call","message",
             "photo","music","video","volume","brightness","settings","yes","no","pay","buy","delete","send"});
-        BIAS.put("ja", new String[]{"ユーチューブ","ライン","設定","開いて","閉じて","検索して","再生して",
+        BIAS.put("ja", new String[]{"一時停止","止めて","ユーチューブ","ライン","設定","開いて","閉じて","検索して","再生して",
             "止めて","見せて","電話して","メッセージ","写真","音楽","動画","音量","明るさ","終了","はい","いいえ",
             "支払い","購入","削除","送信"});
         BIAS.put("zh", new String[]{"打开","关闭","搜索","播放","暂停","停止","给我看","打电话","消息","照片",

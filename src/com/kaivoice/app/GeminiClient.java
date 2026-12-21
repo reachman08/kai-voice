@@ -185,6 +185,9 @@ public class GeminiClient {
                         : "")
                     + "\n"
                 : "")
+            + "- 일시정지 최우선: 후보에 '일시정지/멈춰/정지/pause/stop' 계열이 "
+            + "지시로 보이면 어떤 말보다 먼저 그 명령으로 확정해. 오인식된 "
+            + "일시정지 변형도 '일시정지'로 바로잡아. 단, 인용·언급이면 [NO_SPEECH]야.\n"
             + "- 사용자가 말하지 않은 동작을 새로 추가하거나 명령을 바꾸지 마.\n"
             + "- 결제·삭제·전송 같은 중요한 단어는 어느 언어든 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
             + "- 애매하면 1번 후보를 그대로 쓰지 말고 [NO_SPEECH]라고 답해.\n"
@@ -282,11 +285,28 @@ public class GeminiClient {
                                     boolean ownVoiceOnly,
                                     float enrolledPitch,
                                     boolean ownerEvidence) throws Exception {
+        return transcribe(apiKey, wav, langEnglishName, strictSelectedLanguage,
+                confirmMode, ownVoiceOnly, enrolledPitch, ownerEvidence, false);
+    }
+
+    /**
+     * 6.8 pauseProbe=true면 목소리 증거가 약한 녹음에서 "일시정지"
+     * 계열인지만 확인한다. 일시정지 지시면 '일시정지'로 답하고,
+     * 그 밖의 모든 말은 [NO_SPEECH]로 답해 다른 명령이 실행되지 않게 한다.
+     */
+    public static String transcribe(String apiKey, byte[] wav,
+                                    String langEnglishName,
+                                    boolean strictSelectedLanguage,
+                                    boolean confirmMode,
+                                    boolean ownVoiceOnly,
+                                    float enrolledPitch,
+                                    boolean ownerEvidence,
+                                    boolean pauseProbe) throws Exception {
         // ownerEvidence는 호출 쪽 실행 게이트에서 이미 판정한 값이다.
         // 전사 단계에서 증거를 이유로 배경 대사를 명령으로 끌어내지 않는다.
         return transcribeOnce(apiKey, wav, langEnglishName,
                 strictSelectedLanguage, confirmMode, ownVoiceOnly,
-                enrolledPitch, ownerEvidence);
+                enrolledPitch, ownerEvidence, pauseProbe);
     }
 
     private static String transcribeOnce(String apiKey, byte[] wav,
@@ -295,7 +315,8 @@ public class GeminiClient {
                                          boolean confirmMode,
                                          boolean ownVoiceOnly,
                                          float enrolledPitch,
-                                         boolean forceOwner) throws Exception {
+                                         boolean forceOwner,
+                                         boolean pauseProbe) throws Exception {
         String langRule = strictSelectedLanguage
             ? "사용자는 " + langEnglishName + "로 말했어. 전사는 반드시 "
                 + langEnglishName + "로만 써. 다른 언어로 번역하지 마. "
@@ -334,6 +355,17 @@ public class GeminiClient {
                     + "[NO_SPEECH]라고 답해.\n"
                 : "- 주인 목소리 증거가 약해. 직접 지시가 아주 명확하지 않으면 "
                     + "[NO_SPEECH]라고 답해.\n")
+            + "- 일시정지 최우선 규칙: '일시정지/일시 정지/멈춰/정지/스톱/pause/stop/"
+            + "一時停止/暂停' 계열은 어떤 말보다 먼저, 가장 확실히 알아들어. "
+            + "폰 가까이 목소리로 그 지시가 들리면 다른 말과 섞여 있어도 "
+            + "정확히 '일시정지'라고만 전사해. 영상 속 배우가 대사·인용으로 "
+            + "말한 일시정지는 전사하지 마.\n"
+            + (pauseProbe
+                ? "- 지금은 일시정지 확인 모드야. 목소리 증거가 약해서, "
+                    + "일시정지 계열 지시가 가까운 목소리로 들릴 때만 "
+                    + "'일시정지'라고 답해. 그 밖의 명령·대화·대사는 "
+                    + "전부 [NO_SPEECH]라고 답해. 다른 명령을 전사하지 마.\n"
+                : "")
             + "- 결제·삭제·전송 같은 중요한 단어는 실제로 들릴 때만 써. 지어내지 마.\n"
             + "- 말소리가 없거나, 잡음뿐이거나, 지시로 볼 수 없으면 "
             + "정확히 [NO_SPEECH] 라고만 답해.\n"

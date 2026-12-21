@@ -25,7 +25,19 @@ public class PilotAccessibilityService extends AccessibilityService {
         DiagLog.init(this);
         DiagLog.log("a11y", "접근성 서비스 연결됨");
     }
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        // 6.8: 사용자가 손으로 유튜브를 누르면 일시정지 유지를 푼다.
+        // 에이전트 실행 중 클릭은 MainActivity 쪽에서 걸러진다.
+        try {
+            if (event != null
+                    && event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED
+                    && "com.google.android.youtube".equals(
+                            String.valueOf(event.getPackageName()))
+                    && MainActivity.instance != null) {
+                MainActivity.instance.onYouTubeManualTouch();
+            }
+        } catch (Exception ignored) { }
+    }
     @Override public void onInterrupt() { }
     @Override public boolean onUnbind(android.content.Intent intent) {
         DiagLog.log("a11y", "접근성 서비스 해제됨");
@@ -303,6 +315,17 @@ public class PilotAccessibilityService extends AccessibilityService {
                     });
         } catch (Exception e) {
             callback.onResult(null, "화면 캡처에 실패했어요.");
+        }
+    }
+
+    /** 6.8: 지금 화면에 떠 있는 앱 패키지 (유튜브 일시정지 유지 판정용) */
+    public String currentPackage() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null || root.getPackageName() == null) return "";
+            return root.getPackageName().toString();
+        } catch (Exception e) {
+            return "";
         }
     }
 
