@@ -65,14 +65,22 @@ public class GeminiClient {
         return parseAction(text);
     }
 
-    /**
-     * 음성 인식 후보들을 문맥으로 교정한다 (4.8).
-     * 후보 중 가장 그럴듯한 명령을 고르고, 앱 이름·고유명사 오인식만 바로잡는다.
-     * 새 동작을 지어내지 않고, 교정된 명령 한 줄만 돌려준다.
-     */
     public static String correctCommand(String apiKey, List<String> candidates,
                                         float[] scores, String recentHistory,
                                         String langEnglishName) throws Exception {
+        return correctCommand(apiKey, candidates, scores, recentHistory, langEnglishName, null);
+    }
+
+    /**
+     * 음성 인식 후보들을 문맥으로 교정한다 (4.8, 4.9 다국어 강화).
+     * 후보 중 가장 그럴듯한 명령을 고르고, 앱 이름·고유명사 오인식만 바로잡는다.
+     * 어느 언어 후보든 그 언어를 그대로 유지하고, 혼합 언어(예: 한국어 문장 속
+     * 영어 앱 이름)도 번역하지 않는다. 새 동작을 지어내지 않고 한 줄만 돌려준다.
+     */
+    public static String correctCommand(String apiKey, List<String> candidates,
+                                        float[] scores, String recentHistory,
+                                        String langEnglishName,
+                                        String detectedLangEnglishName) throws Exception {
         StringBuilder list = new StringBuilder();
         for (int i = 0; i < candidates.size(); i++) {
             list.append(i + 1).append(". ").append(candidates.get(i));
@@ -81,15 +89,25 @@ public class GeminiClient {
             }
             list.append("\n");
         }
+        String detected = (detectedLangEnglishName == null
+                || detectedLangEnglishName.trim().isEmpty())
+                ? "" : " 음성 인식기가 감지한 언어는 " + detectedLangEnglishName + "야.";
         String system = "너는 음성 인식 결과를 교정하는 도우미야. 사용자가 안드로이드 폰에 "
-            + langEnglishName + " 언어로 명령을 말했고, 음성 인식기가 아래 후보들을 냈어.\n"
+            + "음성으로 명령을 말했고, 음성 인식기가 아래 후보들을 냈어. "
+            + "설정된 언어는 " + langEnglishName + "이지만, 사용자는 어느 언어로든 말할 수 있어."
+            + detected + "\n"
             + "규칙:\n"
             + "- 후보 중 사용자가 말했을 가능성이 가장 높은 명령을 골라.\n"
-            + "- 앱 이름, 사람 이름, 고유명사가 잘못 인식됐으면 문맥에 맞게 바로잡아.\n"
+            + "- 후보가 실제로 쓰인 언어를 그대로 유지해. 다른 언어로 번역하지 마. "
+            + "설정 언어와 후보 언어가 다르면 후보 언어를 믿어.\n"
+            + "- 언어가 섞인 명령(예: 한국어 문장 속 영어 앱 이름 YouTube, 일본어 문장 속 LINE)은 "
+            + "섞인 그대로 두고, 앱 이름은 원래 표기로 바로잡아.\n"
+            + "- 앱 이름, 사람 이름, 고유명사, 숫자가 잘못 인식됐으면 문맥에 맞게 바로잡아. "
+            + "그 언어의 흔한 명령 표현(열어줘/open/開いて/ဖွင့်ပါ 등)으로 오인식을 고쳐도 돼.\n"
             + "- 사용자가 말하지 않은 동작을 새로 추가하거나 명령을 바꾸지 마.\n"
-            + "- 결제·삭제·전송 같은 중요한 단어는 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
+            + "- 결제·삭제·전송 같은 중요한 단어는 어느 언어든 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
             + "- 애매하면 1번 후보를 그대로 써.\n"
-            + "- 설명 없이 교정된 명령 한 줄만, " + langEnglishName + " 언어로 답해.";
+            + "- 설명 없이 교정된 명령 한 줄만, 후보와 같은 언어로 답해.";
         String prompt = "최근 명령 기록(문맥 참고용):\n"
             + (recentHistory == null || recentHistory.trim().isEmpty() ? "(없음)" : recentHistory)
             + "\n\n음성 인식 후보:\n" + list
