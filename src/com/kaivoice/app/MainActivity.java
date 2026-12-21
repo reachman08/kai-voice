@@ -102,11 +102,13 @@ public class MainActivity extends Activity {
     private boolean guardVoice() { return prefs.getBoolean("guard_voice", false); }
     private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
     private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
+    private boolean asrCorrect() { return prefs.getBoolean("asr_correct", true); }
     private TextView updateStatusView;
     private EditText repoInput;
     private float enrolledPitch() { return prefs.getFloat("voice_pitch", -1f); }
 
     private TextView statusView, logView, historyView, a11yStatusView, langView, overlayStatusView;
+    private TextView partialView, micLevelView, langWarnView;   // 4.8 인식 표시
     private EqualizerView eqView;   // 메인 화면 이퀄라이저 (4.6)
     private EqualizerView headerEq; // 헤더 로고 이퀄라이저 (같은 상태로 움직임)
     private LinearLayout chatLayout;
@@ -118,6 +120,8 @@ public class MainActivity extends Activity {
     private boolean ttsReady = false;
     // 4.5: 조용히 듣기. 연속 무음/오류 횟수, 재시작 예약 토큰, 화면 앞 여부
     private volatile int silentFails = 0;
+    private final AtomicBoolean correcting = new AtomicBoolean(false);  // 4.8 후보 교정 중
+    private volatile long lastMicUiAt = 0;
     private volatile int restartToken = 0;
     private final AtomicBoolean foreground = new AtomicBoolean(false);
     public static volatile MainActivity instance;
@@ -143,6 +147,18 @@ public class MainActivity extends Activity {
         if (eqView != null) eqView.setLevel(level);
         if (headerEq != null) headerEq.setLevel(level);
         BubbleService.updateEqualizer(EqualizerView.LISTENING, level);
+        // 마이크 음량 막대 (4.8): 너무 자주 다시 그리지 않게 150ms 간격
+        long now = System.currentTimeMillis();
+        if (micLevelView != null && now - lastMicUiAt > 150) {
+            lastMicUiAt = now;
+            int filled = Math.round(level * 10f);
+            StringBuilder bar = new StringBuilder();
+            for (int i = 0; i < 10; i++) bar.append(i < filled ? "█" : "░");
+            final String text = level < 0.18f
+                    ? t("mic_low")
+                    : String.format(Locale.getDefault(), t("mic_level"), bar.toString());
+            ui.post(() -> { if (micLevelView != null) micLevelView.setText(text); });
+        }
     }
 
     @Override
@@ -342,6 +358,13 @@ public class MainActivity extends Activity {
         statusView = label(t("ready"), 19, TEXT, true);
         statusView.setPadding(0, dp(6), 0, 0);
         statusCard.addView(statusView);
+        // 4.8: 듣는 동안 들리는 말(부분 결과)과 마이크 음량을 바로 보여준다
+        partialView = label("", 16, BLUE, false);
+        partialView.setPadding(0, dp(6), 0, 0);
+        statusCard.addView(partialView);
+        micLevelView = label(t("mic_hint"), 13, SUB, false);
+        micLevelView.setPadding(0, dp(6), 0, 0);
+        statusCard.addView(micLevelView);
         root.addView(statusCard);
 
         // 대화 말풍선 카드 (내 지시=오른쪽 파란색, AI 대답=왼쪽 흰색)
@@ -419,6 +442,10 @@ public class MainActivity extends Activity {
         langView = label("", 16, BLUE, true);
         langView.setPadding(0, dp(4), 0, 0);
         setCard.addView(langView);
+        langWarnView = label("", 13, RED, false);
+        langWarnView.setPadding(0, dp(6), 0, 0);
+        langWarnView.setVisibility(View.GONE);
+        setCard.addView(langWarnView);
         Button langBtn = primaryButton("🌐  " + t("language"), BLUE);
         langBtn.setOnClickListener(v -> showLanguagePicker());
         setCard.addView(langBtn);
@@ -673,6 +700,19 @@ public class MainActivity extends Activity {
 
         root.addView(v42Card);
 
+        // 4.8 카드: 음성 인식 정확도
+        LinearLayout v48Card = card();
+        v48Card.addView(label(t("asr_title"), 15, TEXT, true));
+        TextView v48Desc = label(t("asr_desc"), 13, SUB, false);
+        v48Desc.setPadding(0, dp(6), 0, 0);
+        v48Card.addView(v48Desc);
+        TextView recogInfo = label(String.format(Locale.getDefault(), t("recog_lang_info"),
+                Lang.effectiveTag(langTag()), Locale.getDefault().toLanguageTag()), 13, SUB, false);
+        recogInfo.setPadding(0, dp(8), 0, 0);
+        v48Card.addView(recogInfo);
+        addGuardSwitch(v48Card, "asr_correct", "asr_correct_desc", "asr_correct", true, null);
+        root.addView(v48Card);
+
         TextView footer = label(t("footer"), 12, SUB, false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(dp(24), dp(16), dp(24), dp(32));
@@ -685,6 +725,18 @@ public class MainActivity extends Activity {
         String tag = langTag();
         langView.setText("🌐 " + Lang.nativeNameFor(tag)
                 + ("auto".equals(tag) ? " (" + Lang.effectiveTag(tag) + ")" : " (" + tag + ")"));
+        // 4.8: 고른 인식 언어가 폰 언어와 다르면 알려준다 (말하는 언어와 다르면 인식률 하락)
+        if (langWarnView != null) {
+            String recogLang = Lang.localeFor(tag).getLanguage();
+            String phoneLang = Locale.getDefault().getLanguage();
+            if (!"auto".equals(tag) && !recogLang.equals(phoneLang)) {
+                langWarnView.setText(String.format(Locale.getDefault(), t("lang_mismatch"),
+                        Lang.effectiveTag(tag), Locale.getDefault().toLanguageTag()));
+                langWarnView.setVisibility(View.VISIBLE);
+            } else {
+                langWarnView.setVisibility(View.GONE);
+            }
+        }
     }
 
     /** 보호 기능 스위치 한 줄 (제목 + 쉬운 설명) */
@@ -1129,12 +1181,14 @@ public class MainActivity extends Activity {
     }
 
     private void restartListening(long delayMs) {
-        if (!voiceMode.get() || running.get() || mediaPaused.get() || ttsSpeaking.get()) return;
+        if (!voiceMode.get() || running.get() || correcting.get()
+                || mediaPaused.get() || ttsSpeaking.get()) return;
         if (!foreground.get() && !screenOffListen()) return;  // 배경에서 혼자 듣지 않음
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
         ui.postDelayed(() -> {
             if (token != restartToken) return;
-            if (voiceMode.get() && !running.get() && !listening.get()) listenOnce();
+            if (voiceMode.get() && !running.get() && !correcting.get()
+                    && !listening.get()) listenOnce();
         }, delayMs);
     }
 
@@ -1191,6 +1245,7 @@ public class MainActivity extends Activity {
                 @Override public void onResults(Bundle results) {
                     listening.set(false);
                     setEq(EqualizerView.IDLE);
+                    clearPartial();
                     ArrayList<String> texts = results.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     if (texts == null || texts.isEmpty()) {
@@ -1200,20 +1255,51 @@ public class MainActivity extends Activity {
                     }
                     float[] scores = results.getFloatArray(
                             SpeechRecognizer.CONFIDENCE_SCORES);
-                    float conf = (scores != null && scores.length > 0) ? scores[0] : -1f;
-                    handleHeard(texts.get(0), conf);
+                    handleHeardCandidates(texts, scores);
                 }
-                @Override public void onPartialResults(Bundle p) { }
+                @Override public void onPartialResults(Bundle p) {
+                    // 4.8: 듣는 동안 들리는 말을 바로 보여준다 (말풍선으로는 안 띄움)
+                    ArrayList<String> texts = p.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (texts != null && !texts.isEmpty() && partialView != null) {
+                        final String heard = texts.get(0);
+                        ui.post(() -> {
+                            if (partialView != null) partialView.setText(
+                                    String.format(Locale.getDefault(),
+                                            t("partial_heard"), heard));
+                        });
+                    }
+                }
                 @Override public void onEvent(int ty, Bundle p) { }
             });
         }
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        // 선택한 언어로 정확히 듣는다 (auto면 폰 언어)
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Lang.effectiveTag(langTag()));
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Lang.effectiveTag(langTag()));
-        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        // 4.8: 부분 결과를 보여주고, 후보를 여러 개 받아 가장 좋은 것을 고른다
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        // 온라인 인식이 더 정확하므로 오프라인 우선은 끈다
+        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
+        // 말이 중간에 끊기지 않게 침묵을 조금 더 기다린다.
+        // 예/아니오 확인 대답은 짧으니 더 빨리 확정한다.
+        boolean confirming = confirmLatch != null;
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                confirming ? 1200 : 2200);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                confirming ? 800 : 1600);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                confirming ? 500 : 1200);
+        // 자주 쓰는 명령·앱 이름을 힌트로 줘서 인식률을 올린다 (지원 기기에서만 동작)
+        ArrayList<String> bias = new ArrayList<>();
+        String[] biasWords = {"유튜브", "카카오톡", "네이버", "구글", "크롬", "설정",
+                "열어줘", "검색해줘", "종료", "결제", "삭제", "전송",
+                "YouTube", "Google", "Chrome", "LINE", "KaiVoice"};
+        for (String w : biasWords) bias.add(w);
+        intent.putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, bias);
         listening.set(true);
         showListening();
         muteRecognizerBeep(2500);   // 시작 삐 소리 억제 (준비되면 더 일찍 복원)
@@ -1230,6 +1316,12 @@ public class MainActivity extends Activity {
     private void showListening() {
         setEq(EqualizerView.LISTENING);
         ui.post(() -> statusView.setText(t("listening")));
+    }
+
+    private void clearPartial() {
+        if (partialView != null) ui.post(() -> {
+            if (partialView != null) partialView.setText("");
+        });
     }
 
     /** 내 목소리 확인 관문: 짧게 녹음해 등록 음높이와 비교 */
@@ -1258,10 +1350,34 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** 들은 말 처리: 확인 답변 / 종료 명령 / 잡음 거르기 / 일반 명령 */
-    private void handleHeard(String text, float confidence) {
-        appendLog("🗣 " + text + (confidence >= 0
-                ? " (" + Math.round(confidence * 100) + "%)" : ""));
+    /** 들은 말 처리: 후보 중 가장 좋은 것 선택 -> 확인 답변/종료/잡음/일반 명령 */
+    private void handleHeardCandidates(ArrayList<String> rawTexts, float[] rawScores) {
+        // 빈 후보·중복 제거 (순서 유지), 점수도 같이 정리
+        ArrayList<String> texts = new ArrayList<>();
+        ArrayList<Float> scoreList = new ArrayList<>();
+        for (int i = 0; i < rawTexts.size(); i++) {
+            String tx = rawTexts.get(i) == null ? "" : rawTexts.get(i).trim();
+            if (tx.isEmpty() || texts.contains(tx)) continue;
+            texts.add(tx);
+            scoreList.add(rawScores != null && i < rawScores.length ? rawScores[i] : -1f);
+        }
+        if (texts.isEmpty()) { onSilentFail(); return; }
+        float[] scores = new float[scoreList.size()];
+        int bestIdx = 0;
+        for (int i = 0; i < scores.length; i++) {
+            scores[i] = scoreList.get(i);
+            if (scores[i] > scores[bestIdx]) bestIdx = i;
+        }
+        String text = texts.get(bestIdx);
+        float confidence = scores[bestIdx];
+        StringBuilder candLog = new StringBuilder();
+        for (int i = 0; i < texts.size(); i++) {
+            if (i > 0) candLog.append(" / ");
+            candLog.append(texts.get(i));
+            if (scores[i] >= 0) candLog.append(" (").append(Math.round(scores[i] * 100)).append("%)");
+        }
+        appendLog("🗣 " + String.format(Locale.getDefault(), t("asr_candidates"), candLog.toString()));
+
         if (confirmLatch != null) {
             // 영상 소리가 나는 중의 "예"는 내 대답으로 치지 않음 (버튼으로는 가능)
             if (guardMedia() && otherMediaPlaying()) {
@@ -1269,10 +1385,10 @@ public class MainActivity extends Activity {
                 restartListeningForConfirm();
                 return;
             }
-            Boolean yn = Lang.parseYesNo(text);
-            if (yn != null) {
-                answerConfirm(yn);
-                return;
+            // 후보 중 예/아니오로 읽히는 것이 있으면 그걸로 답한다
+            for (String cand : texts) {
+                Boolean yn = Lang.parseYesNo(cand);
+                if (yn != null) { answerConfirm(yn); return; }
             }
             setStatus("❓ " + t("confirm_msg"));
             restartListeningForConfirm();
@@ -1294,22 +1410,48 @@ public class MainActivity extends Activity {
             stopVoiceMode();   // 종료라고 했으면 소리 없이 멈춤
             return;
         }
-        // 잡음 거르기: 너무 짧거나 또렷하지 않은 소리는 실행하지 않음
+        // 잡음 거르기 (4.8 완화): 예전 기준(신뢰도 40%/55%, 2글자 이하 거부)은
+        // "켜줘/꺼줘" 같은 짧은 진짜 명령까지 버렸다. 기준을 낮추고,
+        // 다른 후보가 또렷하면 버리지 않는다.
         if (guardNoise()) {
             String trimmed = text.trim();
-            boolean tooShort = trimmed.length() <= 2;
-            boolean unclear = confidence >= 0 && confidence < 0.40f;
+            boolean tooShort = trimmed.length() <= 1;
+            boolean unclear = confidence >= 0 && confidence < 0.25f;
             boolean shortUnclear = !trimmed.contains(" ") && trimmed.length() <= 4
-                    && confidence >= 0 && confidence < 0.55f;
-            if (tooShort || unclear || shortUnclear) {
+                    && confidence >= 0 && confidence < 0.35f;
+            boolean hasClearAlternative = false;
+            for (int i = 0; i < texts.size(); i++) {
+                if (texts.get(i).trim().length() >= 3
+                        && (scores[i] < 0 || scores[i] >= 0.35f)) {
+                    hasClearAlternative = true;
+                    break;
+                }
+            }
+            if ((tooShort || unclear || shortUnclear) && !hasClearAlternative) {
                 appendLog("🚫 " + t("ignored_noise"));
                 setStatus(t("ignored_noise"));
+                if (micLevelView != null) ui.post(() -> {
+                    if (micLevelView != null) micLevelView.setText(t("mic_low"));
+                });
                 onSilentFail();   // 주변 소리가 계속 들려도 무한 재시작 안 함
                 return;
             }
         }
         silentFails = 0;              // 진짜 명령을 받았으니 무음 카운터 초기화
         voiceGatePassed.set(false);   // 다음 명령은 목소리 확인부터 다시
+        // 4.8: 후보가 여럿이거나 신뢰도가 낮으면 AI가 문맥으로 교정 (기본 켜짐).
+        // 미디어/종료/예아니오는 위에서 바로 처리해 빠르게 반응한다.
+        String apiKey = prefs.getString("api_key", "").trim();
+        boolean needCorrect = asrCorrect() && !apiKey.isEmpty()
+                && (texts.size() > 1 || (confidence >= 0 && confidence < 0.75f));
+        if (needCorrect) {
+            correctThenRun(apiKey, texts, scores, text);
+        } else {
+            dispatchCommand(text);
+        }
+    }
+
+    private void dispatchCommand(String text) {
         boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
                 && PilotAccessibilityService.instance != null;
         if (guardConfirm() && ready && !running.get()) {
@@ -1317,6 +1459,42 @@ public class MainActivity extends Activity {
         } else {
             runCommand(text);
         }
+    }
+
+    /** 인식 후보를 Gemini로 교정한 뒤 실행. 실패하면 가장 좋은 후보 그대로 실행 */
+    private void correctThenRun(String apiKey, ArrayList<String> texts,
+                                float[] scores, String fallback) {
+        correcting.set(true);
+        setEq(EqualizerView.THINKING);
+        setStatus(t("asr_correcting"));
+        String history = prefs.getString("history", "");
+        new Thread(() -> {
+            String corrected = fallback;
+            try {
+                String out = GeminiClient.correctCommand(apiKey, texts, scores,
+                        history, Lang.englishNameFor(langTag()));
+                if (out != null && !out.trim().isEmpty()) corrected = out.trim();
+            } catch (Exception e) {
+                appendLog("✏️ 후보 교정 실패, 들은 대로 실행해요.");
+            }
+            correcting.set(false);
+            if (!voiceMode.get()) return;   // 그 사이 종료했으면 실행 안 함
+            final String goal = corrected;
+            if (!goal.equals(fallback)) {
+                appendLog(String.format(Locale.getDefault(), t("asr_corrected"), goal));
+            }
+            // 교정 결과가 미디어/종료 명령이면 그쪽으로 처리
+            ui.post(() -> {
+                int mediaCmd = MediaControl.parse(goal);
+                if (mediaCmd != MediaControl.NONE) {
+                    handleMediaCommand(goal, mediaCmd);
+                } else if (Lang.isStopWord(goal)) {
+                    stopVoiceMode();
+                } else {
+                    dispatchCommand(goal);
+                }
+            });
+        }).start();
     }
 
     /** 실행 전 확인: 들은 명령을 말풍선으로 보여주고 예/아니오를 듣는다 */
