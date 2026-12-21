@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
     private boolean guardMedia() { return prefs.getBoolean("guard_media", true); }
     private boolean guardNoise() { return prefs.getBoolean("guard_noise", true); }
     private boolean guardConfirm() { return prefs.getBoolean("guard_confirm", false); }
-    private boolean guardRisky() { return prefs.getBoolean("guard_risky", false); }
+    private boolean guardRisky() { return prefs.getBoolean("guard_risky", true); }
     private boolean ttsEnabled() { return prefs.getBoolean("tts_enabled", false); }
     private boolean beepEnabled() { return prefs.getBoolean("beep_enabled", false); }
     private boolean floatingCircle() { return prefs.getBoolean("floating_circle", true); }
@@ -134,6 +134,15 @@ public class MainActivity extends Activity {
                     .putBoolean("beep_enabled", false)
                     .putBoolean("floating_circle", true)
                     .putBoolean("v42_defaults", true)
+                    .apply();
+        }
+        // 4.3 기본값: 결제·삭제 같은 중요한 동작은 허락받고 실행.
+        // 일반 실행 전 확인(guard_confirm)은 꺼진 채로 두고, 위험 동작 확인만 한 번 켠다.
+        // 이후에는 설정에서 자유롭게 끌 수 있다.
+        if (!prefs.getBoolean("v43_defaults", false)) {
+            prefs.edit()
+                    .putBoolean("guard_risky", true)
+                    .putBoolean("v43_defaults", true)
                     .apply();
         }
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -394,7 +403,7 @@ public class MainActivity extends Activity {
         addGuardSwitch(guardCard, "guard_media", "guard_media_desc", "guard_media", true, null);
         addGuardSwitch(guardCard, "guard_noise", "guard_noise_desc", "guard_noise", true, null);
         addGuardSwitch(guardCard, "guard_confirm", "guard_confirm_desc", "guard_confirm", false, null);
-        addGuardSwitch(guardCard, "guard_risky", "guard_risky_desc", "guard_risky", false, null);
+        addGuardSwitch(guardCard, "guard_risky", "guard_risky_desc", "guard_risky", true, null);
         voiceSwitch = addGuardSwitch(guardCard, "guard_voice", "guard_voice_desc", "guard_voice", false,
                 () -> {
                     if (guardVoice() && enrolledPitch() <= 0) {
