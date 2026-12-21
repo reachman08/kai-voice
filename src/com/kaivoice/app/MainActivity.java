@@ -126,6 +126,18 @@ public class MainActivity extends Activity {
     private boolean ttsReady = false;
     // 4.5: 조용히 듣기. 연속 무음/오류 횟수, 재시작 예약 토큰, 화면 앞 여부
     private volatile int silentFails = 0;
+    // 5.1: 한 번 멈추면 시작 버튼(또는 팝업 탭)을 누르기 전까지 그대로 멈춰 있다.
+    // 화면 전환/다른 버튼/재청취 예약이 듣기를 자동으로 되살리지 않게 하는 고정 장치.
+    private boolean listeningHalted() {
+        return prefs.getBoolean("listening_halted", false);
+    }
+    private void setListeningHalted(boolean halted) {
+        prefs.edit().putBoolean("listening_halted", halted).apply();
+    }
+    private volatile boolean pendingExplicitStart = false;
+    // 5.1: 같은 명령 중복 처리 방지 (최근 명령과 시각)
+    private volatile String lastCommandNorm = "";
+    private volatile long lastCommandAt = 0;
     private final AtomicBoolean correcting = new AtomicBoolean(false);  // 4.8 후보 교정 중
     private volatile long lastMicUiAt = 0;
     private volatile int restartToken = 0;
@@ -202,10 +214,20 @@ public class MainActivity extends Activity {
                     .putBoolean("v45_defaults", true)
                     .apply();
         }
+        // 5.1: 이미 쓰던 사용자는 업데이트 후 앱을 열어도 자동으로 듣지 않게
+        // 멈춤 상태로 시작한다. 시작 버튼을 누르면 그때부터 듣는다.
+        if (!prefs.getBoolean("v51_defaults", false)) {
+            if (prefs.getBoolean("onboarded", false)) setListeningHalted(true);
+            prefs.edit().putBoolean("v51_defaults", true).apply();
+        }
         instance = this;
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         ui.postDelayed(mediaPoll, 1000);
         buildUi();
+        if (listeningHalted()) {
+            ui.post(() -> micButton.setText(t("start_btn")));
+            setStatus(t("stopped"));
+        }
         if (ttsEnabled()) initTts();   // 음성 대답을 켠 경우에만 TTS 준비
         if (screenOffListen()) KeepAliveService.start(this);
         checkForUpdate(false);   // GitHub 자동 업데이트 확인 (저장소 입력 시)
@@ -217,11 +239,29 @@ public class MainActivity extends Activity {
         super.onResume();
         foreground.set(true);
         instance = this;
-        prefs.edit().putBoolean("circle_dismissed", false).apply();  // 앱을 열면 팝업 복원
+        // 앱을 열면 팝업 복원. 단, 멈춰 둔 상태에서는 ✕로 닫은 팝업을 되살리지 않음 (5.1)
+        if (!listeningHalted()) prefs.edit().putBoolean("circle_dismissed", false).apply();
         refreshA11yStatus();
         BubbleService.hideCircle(this);   // 앱 화면에서는 팝업을 숨김 (다른 앱 위에서만 표시)
-        // 앱을 열면 자동으로 듣기 시작 (음성 전용)
-        if (!running.get() && confirmLatch == null) startVoiceMode();
+        // 5.1: 멈춰 둔 상태에서는 앱을 다시 열어도 자동으로 듣지 않는다.
+        // 팝업을 눌러서 연 경우(listen=true)만 사용자가 시작을 누른 것으로 본다.
+        boolean fromPopup = getIntent() != null
+                && getIntent().getBooleanExtra("listen", false);
+        if (fromPopup) getIntent().removeExtra("listen");
+        if (!running.get() && confirmLatch == null) {
+            if (fromPopup) startVoiceModeExplicit();
+            else if (!listeningHalted()) startVoiceMode();
+            else {
+                ui.post(() -> micButton.setText(t("start_btn")));
+                setStatus(t("stopped"));
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);   // 팝업 탭으로 다시 열릴 때 listen 표시를 onResume에서 읽는다
     }
 
     @Override
@@ -333,14 +373,15 @@ public class MainActivity extends Activity {
         header.addView(headerText);
         // 살짝 직사각형 유리 상자 안의 세그먼트 이퀄라이저 (앱 아이콘과 같은 모양)
         android.widget.FrameLayout logoBox = new android.widget.FrameLayout(this);
+        // 아이보리 블러 유리 상자 (5.1)
         GradientDrawable logoBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.argb(72, 255, 255, 255),
-                        Color.argb(36, 147, 197, 253),
-                        Color.argb(56, 168, 85, 247)});
+                new int[]{Color.argb(235, 255, 255, 240),
+                        Color.argb(220, 250, 243, 224),
+                        Color.argb(230, 245, 238, 220)});
         logoBg.setCornerRadius(dp(16));
-        logoBg.setStroke(Math.max(1, Math.round(dp(1) * 0.8f)),
-                Color.argb(110, 255, 255, 255));
+        logoBg.setStroke(Math.max(1, Math.round(dp(1) * 0.6f)),
+                Color.argb(120, 180, 165, 140));
         logoBox.setBackground(logoBg);
         headerEq = new EqualizerView(this);
         EqualizerView logoEq = headerEq;
@@ -385,10 +426,11 @@ public class MainActivity extends Activity {
         // 음성 카드 (버튼은 보조: 듣기 시작/멈추기)
         LinearLayout voiceCard = card();
         voiceCard.addView(label(t("voice_cmd"), 13, SUB, true));
-        micButton = primaryButton(t("stop_btn"), RED);
+        micButton = primaryButton(listeningHalted() || !voiceMode.get()
+                ? t("start_btn") : t("stop_btn"), RED);
         micButton.setOnClickListener(v -> {
             if (voiceMode.get()) stopVoiceMode();
-            else startVoiceMode();
+            else startVoiceModeExplicit();   // 시작 버튼을 눌렀을 때만 멈춤 해제 (5.1)
         });
         voiceCard.addView(micButton);
         stopButton = primaryButton("⏹", RED);
@@ -586,8 +628,8 @@ public class MainActivity extends Activity {
                 if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(
                         new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
                 KeepAliveService.start(this);
-                if (!voiceMode.get()) startVoiceMode();
-                toast("화면 꺼짐 청취를 켰어요. 배터리를 더 쓸 수 있어요.");
+                // 5.1: 이 스위치만으로는 듣기를 시작하지 않는다 (시작 버튼을 눌러야 시작)
+                toast("화면 꺼짐 청취를 켰어요. 듣기는 시작 버튼을 눌러 주세요.");
                 addBubble("🌙 화면이 꺼져도 듣기를 유지해요. 배터리를 더 쓸 수 있어요.", false);
             } else {
                 KeepAliveService.stop(this);
@@ -621,12 +663,13 @@ public class MainActivity extends Activity {
 
         // 팝업 카드: 작은 팝업 + 말풍선 대답 + 조용히 (음성 대답/삐 소리 기본 꺼짐)
         LinearLayout v42Card = card();
-        v42Card.addView(label("🫧 유리 팝업 · 🏝️ 다이나믹 아일랜드 말풍선 (5.0)", 15, TEXT, true));
+        v42Card.addView(label("🫧 아이보리 유리 팝업 · 🏝️ 얇은 다이나믹 아일랜드 말풍선 (5.1)", 15, TEXT, true));
         TextView v42Desc = label("음성으로 지시하면 허락을 묻지 않고 바로 동작해요. "
                 + "대답은 음성이 아니라 말풍선으로 보여줘서 주변에 시끄럽지 않아요. "
-                + "다른 앱을 쓸 때는 살짝 직사각형 유리 팝업이 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
+                + "다른 앱을 쓸 때는 살짝 직사각형 아이보리 유리 팝업이 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
                 + "팝업은 끌어서 옮길 수 있고, 옆의 ✕를 누르면 듣기를 멈추고 팝업이 사라져요. "
-                + "듣기 시작/종료 소리는 나지 않고, 조용하면 자동으로 듣기를 멈춰요.", 13, SUB, false);
+                + "듣기 시작/종료 소리는 나지 않고, 조용하면 자동으로 듣기를 멈춰요. "
+                + "한 번 멈추면 시작 버튼을 누르기 전까지 다른 버튼을 눌러도 다시 듣지 않아요.", 13, SUB, false);
         v42Desc.setPadding(0, dp(6), 0, 0);
         v42Card.addView(v42Desc);
 
@@ -1050,6 +1093,7 @@ public class MainActivity extends Activity {
     }
 
     private void maybeResumeListening() {
+        if (listeningHalted()) return;
         if (ttsSpeaking.get() || listening.get() || gateRecording.get()) return;
         if (confirmLatch != null) {
             listenOnce();
@@ -1144,7 +1188,20 @@ public class MainActivity extends Activity {
         appendLog("⏹ " + t("popup_stopped"));
     }
 
+    /** 시작 버튼/팝업 탭처럼 사용자가 직접 시작을 누른 경우에만 멈춤을 푼다 (5.1) */
+    private void startVoiceModeExplicit() {
+        pendingExplicitStart = true;
+        setListeningHalted(false);
+        prefs.edit().putBoolean("circle_dismissed", false).apply();
+        startVoiceMode();
+    }
+
     private void startVoiceMode() {
+        if (listeningHalted()) {   // 멈춰 둔 상태에서는 어떤 자동 경로도 듣기를 되살리지 않음
+            ui.post(() -> micButton.setText(t("start_btn")));
+            setStatus(t("stopped"));
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
@@ -1154,6 +1211,7 @@ public class MainActivity extends Activity {
             setStatus(t("not_heard"));
             return;
         }
+        pendingExplicitStart = false;
         voiceMode.set(true);
         silentFails = 0;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1162,6 +1220,10 @@ public class MainActivity extends Activity {
     }
 
     private void stopVoiceMode() {
+        // 5.1: 한 번 멈추면 시작 버튼을 누르기 전까지 그대로 멈춰 있다.
+        // (종료라고 말했을 때, ✕, 조용해서 자동 중지, 준비 안 됐을 때도 마찬가지)
+        setListeningHalted(true);
+        pendingExplicitStart = false;
         voiceMode.set(false);
         restartToken++;   // 예약된 자동 재청취 취소
         mediaPaused.set(false);
@@ -1203,7 +1265,7 @@ public class MainActivity extends Activity {
 
     /** 영상 소리가 나면 듣기 일시정지, 끝나면 자동 재개 */
     private void checkMediaGuard() {
-        if (!voiceMode.get() || running.get() || confirmLatch != null) return;
+        if (listeningHalted() || !voiceMode.get() || running.get() || confirmLatch != null) return;
         if (!foreground.get() && !screenOffListen()) return;  // 배경에서 혼자 듣지 않음
         if (!guardMedia() || mediaListen()) {
             // 미디어 명령 듣기가 켜져 있으면 재생 중에도 듣되, 미디어 명령만 실행한다
@@ -1227,7 +1289,7 @@ public class MainActivity extends Activity {
     }
 
     private void restartListening(long delayMs) {
-        if (!voiceMode.get() || running.get() || correcting.get()
+        if (listeningHalted() || !voiceMode.get() || running.get() || correcting.get()
                 || mediaPaused.get() || ttsSpeaking.get()) return;
         if (!foreground.get() && !screenOffListen()) return;  // 배경에서 혼자 듣지 않음
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
@@ -1239,6 +1301,7 @@ public class MainActivity extends Activity {
     }
 
     private void listenOnce() {
+        if (listeningHalted() && confirmLatch == null) return;  // 멈춤 상태에서는 듣지 않음 (5.1)
         if (listening.get()) return;       // 이미 듣는 중이면 중복 시작 안 함
         // 배경에서는 혼자 듣지 않는다 (위험 동작 확인 대답 듣기는 예외)
         if (!foreground.get() && !screenOffListen() && confirmLatch == null) return;
@@ -1423,6 +1486,11 @@ public class MainActivity extends Activity {
 
     /** 들은 말 처리: 후보 중 가장 좋은 것 선택 -> 확인 답변/종료/잡음/일반 명령 */
     private void handleHeardCandidates(ArrayList<String> rawTexts, float[] rawScores) {
+        // 5.1: 이미 명령을 실행/교정 중이면 같은 인식 결과가 또 들어와도 중복 처리하지 않는다
+        if ((running.get() || correcting.get()) && confirmLatch == null) {
+            appendLog("⏭ 이미 처리 중이라 같은 명령을 또 실행하지 않았어요.");
+            return;
+        }
         // 빈 후보·중복 제거 (순서 유지), 점수도 같이 정리
         ArrayList<String> texts = new ArrayList<>();
         ArrayList<Float> scoreList = new ArrayList<>();
@@ -1531,13 +1599,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String normalizeCommand(String text) {
+        return text == null ? "" : text.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", " ").trim();
+    }
+
+    /** 같은 명령이 짧은 시간에 또 들어오면 중복 실행으로 보고 막는다 (5.1) */
+    private boolean isDuplicateCommand(String text) {
+        String norm = normalizeCommand(text);
+        long now = System.currentTimeMillis();
+        if (!norm.isEmpty() && norm.equals(lastCommandNorm)
+                && now - lastCommandAt < 10000) {
+            appendLog("⏭ 같은 명령을 방금 처리해서 또 실행하지 않았어요: " + text);
+            setStatus("같은 명령을 방금 처리했어요. 잠시 뒤 다시 말씀해 주세요.");
+            return true;
+        }
+        lastCommandNorm = norm;
+        lastCommandAt = now;
+        return false;
+    }
+
     private void dispatchCommand(String text) {
+        if (isDuplicateCommand(text)) return;
         boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
                 && PilotAccessibilityService.instance != null;
         if (guardConfirm() && ready && !running.get()) {
             confirmCommandThenRun(text);
         } else {
-            runCommand(text);
+            // 미디어 명령은 위에서 이미 처리됐으므로 바로 실행 (중복 검사는 위에서 끝남)
+            int mediaCmd = MediaControl.parse(text);
+            if (mediaCmd != MediaControl.NONE) handleMediaCommand(text, mediaCmd);
+            else runCommand(text, false);
         }
     }
 
@@ -1560,7 +1652,7 @@ public class MainActivity extends Activity {
                 appendLog("✏️ 후보 교정 실패, 들은 대로 실행해요.");
             }
             correcting.set(false);
-            if (!voiceMode.get()) return;   // 그 사이 종료했으면 실행 안 함
+            if (!voiceMode.get() || listeningHalted()) return;   // 그 사이 멈췄으면 실행 안 함
             final String goal = corrected;
             if (!goal.equals(fallback)) {
                 appendLog(String.format(Locale.getDefault(), t("asr_corrected"), goal));
@@ -1624,7 +1716,9 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
-        if (code == 1 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+        if (code == 1 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED
+                && pendingExplicitStart) {
+            // 시작 버튼을 눌러서 권한을 받은 경우에만 바로 시작 (5.1)
             startVoiceMode();
         }
     }
@@ -1634,6 +1728,7 @@ public class MainActivity extends Activity {
     private void runCommand(String goal) {
         int mediaCmd = MediaControl.parse(goal);
         if (mediaCmd != MediaControl.NONE) { handleMediaCommand(goal, mediaCmd); return; }
+        if (isDuplicateCommand(goal)) return;   // 글자 명령도 중복 실행 방지 (5.1)
         runCommand(goal, false);
     }
 
@@ -1719,7 +1814,11 @@ public class MainActivity extends Activity {
             stopVoiceMode();
             return;
         }
-        if (!running.compareAndSet(false, true)) return;
+        if (!running.compareAndSet(false, true)) {
+            appendLog("⏭ 아직 실행 중이라 새 명령을 또 시작하지 않았어요: " + goal);
+            setStatus("아직 실행 중이에요. 끝나면 다시 말씀해 주세요.");
+            return;
+        }
         stopRequested.set(false);
         stopListeningOnly();
         saveHistory(goal);
@@ -1764,6 +1863,15 @@ public class MainActivity extends Activity {
     private String agentLoop(String apiKey, String goal) throws Exception {
         StringBuilder history = new StringBuilder();
         String langName = Lang.englishNameFor(langTag());
+        // 5.1 반복 방지: 같은 동작을 화면 변화 없이 되풀이하거나, wait/실패가
+        // 이어지면 20번까지 끌지 않고 이유를 말풍선으로 보여주며 멈춘다.
+        String lastSignature = "";
+        int lastScreenHash = 0;
+        int repeatCount = 0;
+        int waitCount = 0;
+        int failCount = 0;
+        int invalidCount = 0;
+        String lastReason = "";
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (stopRequested.get()) {
                 appendLog("⏹ " + t("stopped"));
@@ -1779,8 +1887,50 @@ public class MainActivity extends Activity {
             String type = action.optString("action", "wait");
             String reason = action.optString("reason", "");
             appendLog("[" + step + "] " + type + (reason.isEmpty() ? "" : " - " + reason));
-            if (!reason.isEmpty()) addBubble(reason, false);
-            history.append(step).append(":").append(type).append(" ").append(reason).append("; ");
+            // 같은 설명 말풍선을 반복해서 띄우지 않는다 (5.1)
+            if (!reason.isEmpty() && !reason.equals(lastReason)
+                    && !"done".equals(type) && !"fail".equals(type)) {
+                addBubble(reason, false);
+            }
+            lastReason = reason;
+            if (action.optBoolean("_invalid", false)) {
+                invalidCount++;
+                history.append(step).append(":AI답이해실패; ");
+                if (invalidCount >= 2) {
+                    return "❌ AI 답을 이해하지 못해서 실행을 멈췄어요. "
+                            + "조금 뒤 다시 말씀해 주세요.";
+                }
+                Thread.sleep(600);
+                continue;
+            }
+            String signature = type + "|" + action.optInt("index", -1)
+                    + "|" + action.optInt("x", -1) + "|" + action.optInt("y", -1)
+                    + "|" + action.optString("text", "")
+                    + "|" + action.optString("app", "")
+                    + "|" + action.optString("screen", "")
+                    + "|" + action.optString("direction", "");
+            int screenHash = screen.hashCode();
+            if (signature.equals(lastSignature) && screenHash == lastScreenHash
+                    && !"done".equals(type) && !"fail".equals(type)) {
+                repeatCount++;
+                if (repeatCount >= 2) {
+                    return "❌ 같은 동작을 해도 화면이 바뀌지 않아서 멈췄어요. "
+                            + "실행이 안 되는 것 같아요. 화면을 확인하고 다시 말씀해 주세요.";
+                }
+            } else {
+                repeatCount = 0;
+            }
+            lastSignature = signature;
+            lastScreenHash = screenHash;
+            if ("wait".equals(type)) {
+                waitCount++;
+                if (waitCount > 2) {
+                    return "❌ 기다려도 진행이 안 돼서 멈췄어요. 다시 말씀해 주세요.";
+                }
+            } else {
+                waitCount = 0;
+            }
+            history.append(step).append(":").append(type).append(" ").append(reason);
 
             if ("done".equals(type)) {
                 appendLog("✅ " + t("done"));
@@ -1797,10 +1947,21 @@ public class MainActivity extends Activity {
                 }
             }
             setStatus(t("running") + " (" + step + ")");
-            execute(svc, type, action);
+            boolean ok = execute(svc, type, action);
+            history.append(ok ? " (성공); " : " (실패: 화면에서 찾지 못했거나 눌리지 않음); ");
+            if (!ok) {
+                failCount++;
+                appendLog("❌ 동작 실패: " + type);
+                if (failCount >= 2) {
+                    return "❌ 화면에서 눌러야 할 곳을 찾지 못해서 실행을 멈췄어요. "
+                            + "앱 화면을 열어 둔 채 다시 말씀해 주세요.";
+                }
+            } else {
+                failCount = 0;
+            }
             Thread.sleep(1200);
         }
-        return t("thinking");
+        return "❌ 여러 번 시도했지만 끝내지 못해서 멈췄어요. 다시 말씀해 주세요.";
     }
 
     private boolean isRisky(JSONObject action) {
@@ -1842,40 +2003,42 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void execute(PilotAccessibilityService svc, String type, JSONObject a) throws Exception {
+    /** 동작 실행. 성공 여부를 돌려줘서 실패가 숨겨지지 않게 한다 (5.1) */
+    private boolean execute(PilotAccessibilityService svc, String type, JSONObject a) throws Exception {
         switch (type) {
-            case "click": svc.clickIndex(a.optInt("index", -1)); break;
-            case "click_xy": svc.tap(a.optInt("x"), a.optInt("y")); break;
-            case "long_click": svc.longClickIndex(a.optInt("index", -1)); break;
-            case "long_click_xy": svc.longTap(a.optInt("x"), a.optInt("y")); break;
-            case "type": svc.typeText(a.optString("text", "")); break;
-            case "set_text": svc.setText(a.optString("text", "")); break;
-            case "clear_text": svc.clearText(); break;
-            case "scroll_down": svc.scrollIndex(a.optInt("index", -1), true); break;
-            case "scroll_up": svc.scrollIndex(a.optInt("index", -1), false); break;
-            case "swipe": svc.swipeDirection(a.optString("direction", "up")); break;
+            case "click": return svc.clickIndex(a.optInt("index", -1));
+            case "click_xy": return svc.tap(a.optInt("x"), a.optInt("y"));
+            case "long_click": return svc.longClickIndex(a.optInt("index", -1));
+            case "long_click_xy": return svc.longTap(a.optInt("x"), a.optInt("y"));
+            case "type": return svc.typeText(a.optString("text", ""));
+            case "set_text": return svc.setText(a.optString("text", ""));
+            case "clear_text": return svc.clearText();
+            case "scroll_down": return svc.scrollIndex(a.optInt("index", -1), true);
+            case "scroll_up": return svc.scrollIndex(a.optInt("index", -1), false);
+            case "swipe": return svc.swipeDirection(a.optString("direction", "up"));
             case "swipe_xy":
-                svc.swipeCoords(a.optInt("x1"), a.optInt("y1"), a.optInt("x2"), a.optInt("y2"), 350);
-                break;
-            case "back": svc.pressBack(); break;
-            case "home": svc.pressHome(); break;
-            case "recents": svc.pressRecents(); break;
-            case "notifications": svc.openNotifications(); break;
-            case "quick_settings": svc.openQuickSettings(); break;
-            case "lock": svc.lockScreen(); break;
-            case "open_app": openApp(a.optString("app", "")); break;
-            case "open_settings": openSettings(a.optString("screen", "main")); break;
-            case "media_play": MediaControl.send(this, MediaControl.PLAY); break;
-            case "media_pause": MediaControl.send(this, MediaControl.PAUSE); break;
-            case "media_next": MediaControl.send(this, MediaControl.NEXT); break;
-            case "media_prev": MediaControl.send(this, MediaControl.PREV); break;
-            case "wait": Thread.sleep(Math.min(a.optInt("seconds", 2), 10) * 1000L); break;
-            default: break;
+                return svc.swipeCoords(a.optInt("x1"), a.optInt("y1"), a.optInt("x2"), a.optInt("y2"), 350);
+            case "back": return svc.pressBack();
+            case "home": return svc.pressHome();
+            case "recents": return svc.pressRecents();
+            case "notifications": return svc.openNotifications();
+            case "quick_settings": return svc.openQuickSettings();
+            case "lock": return svc.lockScreen();
+            case "open_app": return openApp(a.optString("app", ""));
+            case "open_settings": return openSettings(a.optString("screen", "main"));
+            case "media_play": MediaControl.send(this, MediaControl.PLAY); return true;
+            case "media_pause": MediaControl.send(this, MediaControl.PAUSE); return true;
+            case "media_next": MediaControl.send(this, MediaControl.NEXT); return true;
+            case "media_prev": MediaControl.send(this, MediaControl.PREV); return true;
+            case "wait": Thread.sleep(Math.min(a.optInt("seconds", 2), 10) * 1000L); return true;
+            default:
+                appendLog("❌ 알 수 없는 동작이라 실행하지 않았어요: " + type);
+                return false;
         }
     }
 
     /** 시스템 설정 딥링크 (볼륨/밝기/와이파이 등 세세한 설정 바로 열기) */
-    private void openSettings(String screen) {
+    private boolean openSettings(String screen) {
         String action;
         switch (screen) {
             case "wifi": action = Settings.ACTION_WIFI_SETTINGS; break;
@@ -1900,16 +2063,20 @@ public class MainActivity extends Activity {
             }
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
+            return true;
         } catch (Exception e) {
             try {
                 startActivity(new Intent(Settings.ACTION_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (Exception ignored) { }
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
         }
     }
 
-    private void openApp(String name) {
-        if (name.isEmpty()) return;
+    private boolean openApp(String name) {
+        if (name.isEmpty()) return false;
         Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> apps = getPackageManager().queryIntentActivities(main, 0);
         String lower = name.toLowerCase(Locale.ROOT);
@@ -1922,11 +2089,12 @@ public class MainActivity extends Activity {
                 if (launch != null) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(launch);
-                    return;
+                    return true;
                 }
             }
         }
-        appendLog("? " + name);
+        appendLog("❌ 앱을 찾지 못했어요: " + name);
+        return false;
     }
 
     /**
@@ -1945,12 +2113,12 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
-            rowLp.setMargins(0, dp(4), 0, dp(4));
+            rowLp.setMargins(0, dp(3), 0, dp(3));
             row.setLayoutParams(rowLp);
 
             SpeechBubbleTextView b = new SpeechBubbleTextView(this);
             b.setText(text);
-            b.setTextSize(16);
+            b.setTextSize(14.5f);
             b.setTextColor(mine ? Color.WHITE : TEXT);
             b.setBubbleStyle(!mine,
                     mine ? BLUE : Color.parseColor("#EEF2FF"),
@@ -1962,7 +2130,7 @@ public class MainActivity extends Activity {
             if (!mine) {
                 KaiAvatarView avatar = new KaiAvatarView(this);
                 LinearLayout.LayoutParams avLp =
-                        new LinearLayout.LayoutParams(dp(38), dp(34));
+                        new LinearLayout.LayoutParams(dp(34), dp(30));
                 avLp.setMargins(0, dp(2), dp(4), 0);
                 row.addView(avatar, avLp);
                 row.addView(b);
