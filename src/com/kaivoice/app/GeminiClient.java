@@ -181,6 +181,7 @@ public class GeminiClient {
         }
         try {
             return new JSONObject().put("action", "wait").put("seconds", 1)
+                    .put("_invalid", true)
                     .put("reason", "답을 다시 확인 중");
         } catch (Exception e) {
             return new JSONObject();
