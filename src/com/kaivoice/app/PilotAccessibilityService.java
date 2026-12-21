@@ -329,6 +329,59 @@ public class PilotAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * 6.9: 글자/설명이 정확히 맞는 요소를 찾아 누른다.
+     * 유튜브 하단 "홈" 탭처럼 위치가 아래쪽인 후보를 우선한다.
+     */
+    public synchronized boolean clickByText(String... labels) {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return false;
+            List<AccessibilityNodeInfo> found = new ArrayList<>();
+            collectByText(root, labels, found, 0);
+            AccessibilityNodeInfo best = null;
+            int bestTop = -1;
+            Rect r = new Rect();
+            for (AccessibilityNodeInfo n : found) {
+                n.getBoundsInScreen(r);
+                if (r.top > bestTop) { bestTop = r.top; best = n; }
+            }
+            if (best == null) return false;
+            AccessibilityNodeInfo cur = best;
+            for (int i = 0; i < 5 && cur != null; i++) {
+                if (cur.isClickable()
+                        && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true;
+                }
+                cur = cur.getParent();
+            }
+            best.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0) {
+                return tap(r.centerX(), r.centerY());
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void collectByText(AccessibilityNodeInfo node, String[] labels,
+                               List<AccessibilityNodeInfo> out, int depth) {
+        if (node == null || depth > 40 || out.size() > 30) return;
+        CharSequence t = node.getText();
+        CharSequence d = node.getContentDescription();
+        for (String label : labels) {
+            if ((t != null && label.equals(t.toString().trim()))
+                    || (d != null && label.equals(d.toString().trim()))) {
+                out.add(node);
+                break;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectByText(node.getChild(i), labels, out, depth + 1);
+        }
+    }
+
     public boolean pressBack() { return performGlobalAction(GLOBAL_ACTION_BACK); }
     public boolean pressHome() { return performGlobalAction(GLOBAL_ACTION_HOME); }
     public boolean pressRecents() { return performGlobalAction(GLOBAL_ACTION_RECENTS); }

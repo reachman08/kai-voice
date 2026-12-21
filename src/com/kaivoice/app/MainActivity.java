@@ -230,6 +230,7 @@ public class MainActivity extends Activity {
     private volatile int youtubeHoldToken = 0;
     private volatile boolean youtubeHoldAnnounced = false;
     private volatile long youtubeHoldStartedAt = 0;
+    private volatile boolean suppressYouTubeHomeOnce = false;   // 6.9 재귀 방지
     private volatile String currentGoal = "";
 
     /** 음성 명령 실행 증거. 증거가 없으면 전사돼도 실행하지 않는다. */
@@ -1862,7 +1863,9 @@ public class MainActivity extends Activity {
         if (announce) youtubeHoldAnnounced = false;
         DiagLog.log("media", "유튜브 일시정지 유지 시작 reason=" + reason
                 + " durationMs=" + durationMs);
-        ui.postDelayed(() -> enforceYouTubePaused(token, reason), 700);
+        // 6.9: 열리자마자 재생 중이면 0.7초 기다리지 않고 바로 멈춘다.
+        ui.post(() -> enforceYouTubePaused(token, reason));
+        ui.postDelayed(() -> enforceYouTubePaused(token, reason), 300);
     }
 
     private void enforceYouTubePaused(int token, String reason) {
@@ -1870,15 +1873,18 @@ public class MainActivity extends Activity {
             if (token == youtubeHoldToken) youtubePausedHold.set(false);
             return;
         }
-        if (otherMediaPlaying()) {
+        if (otherMediaPlayingRaw()) {
             MediaControl.send(this, MediaControl.PAUSE);
+            // 6.9: 자동재생을 눌러 멈출 때마다 유지를 연장한다.
+            // 유지가 만료돼 영상이 다시 재생되는 일을 막는다.
+            youtubeHoldUntil = System.currentTimeMillis() + 120000;
             DiagLog.log("media", "유튜브 자동재생 눌러서 일시정지 reason=" + reason);
         }
         // 이미 멈춰 있던 경우에도, 유튜브가 떠 있고 소리가 없으면
         // 일시정지 상태로 열었다고 한 번 알려준다.
         if (!youtubeHoldAnnounced && youtubeForeground()
-                && !otherMediaPlaying()
-                && System.currentTimeMillis() - youtubeHoldStartedAt > 2500) {
+                && !otherMediaPlayingRaw()
+                && System.currentTimeMillis() - youtubeHoldStartedAt > 1200) {
             youtubeHoldAnnounced = true;
             String msg = "유튜브는 일시정지 상태로 열었어요. "
                     + "재생하려면 \"재생해줘\"라고 말씀하세요.";
@@ -1890,7 +1896,10 @@ public class MainActivity extends Activity {
 
     /** 사용자가 손으로 유튜브를 누르면 일시정지 유지를 푼다 (6.8) */
     public void onYouTubeManualTouch() {
-        if (youtubeHoldActive() && !running.get()) {
+        // 6.9: 유지 시작 직후의 클릭은 에이전트/화면 전환 클릭일 수
+        // 있어 손터치로 보지 않는다.
+        if (youtubeHoldActive() && !running.get()
+                && System.currentTimeMillis() - youtubeHoldStartedAt > 2000) {
             clearYouTubePausedHold("manualTouch");
         }
     }
@@ -1921,7 +1930,12 @@ public class MainActivity extends Activity {
             DiagLog.log("media", "onset 일시정지 안 함 wasPlaying=false");
             return false;
         }
-        mediaSuppressAutoResume = false;
+        // 6.9: 유튜브에서는 onset 일시정지 뒤 자동 재개를 하지 않는다.
+        if (!youtubeHoldActive() && !youtubeForeground()) {
+            mediaSuppressAutoResume = false;
+        } else {
+            mediaSuppressAutoResume = true;
+        }
         MediaControl.send(this, MediaControl.PAUSE);
         mediaPausedForListen.set(true);
         mediaListenPausedAt = System.currentTimeMillis();
@@ -1939,8 +1953,11 @@ public class MainActivity extends Activity {
     private void finishListenMedia(String reason) {
         if (!mediaPausedForListen.getAndSet(false)) return;
         boolean wasPlaying = mediaWasPlayingBeforeListenPause;
-        // 6.8: 유튜브 일시정지 유지 중에는 자동 재개하지 않는다.
-        boolean suppress = mediaSuppressAutoResume || youtubeHoldActive();
+        // 6.8/6.9: 유튜브 일시정지 유지 중이거나 유튜브 화면이면
+        // 자동 재개하지 않는다. 유지가 만료된 뒤 재개 키가 나가
+        // 영상이 스스로 재생되는 일을 막는다. 재생은 명시 지시만.
+        boolean suppress = mediaSuppressAutoResume || youtubeHoldActive()
+                || youtubePausedHold.get() || youtubeForeground();
         mediaWasPlayingBeforeListenPause = false;
         mediaSuppressAutoResume = false;
         long heldMs = mediaListenPausedAt > 0
@@ -2293,6 +2310,23 @@ public class MainActivity extends Activity {
         // 종료 지점에서 finishListenMedia를 한 번만 호출한다.
         setEq(EqualizerView.IDLE);
         ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
+    }
+
+    /** 6.9: 내 소리 제외 없이 재생 중인지 (유튜브 일시정지 유지 판정용) */
+    private boolean otherMediaPlayingRaw() {
+        if (audioManager == null) return false;
+        try {
+            for (AudioPlaybackConfiguration c
+                    : audioManager.getActivePlaybackConfigurations()) {
+                int usage = c.getAudioAttributes().getUsage();
+                if (usage == AudioAttributes.USAGE_MEDIA
+                        || usage == AudioAttributes.USAGE_GAME
+                        || usage == AudioAttributes.USAGE_UNKNOWN) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return audioManager.isMusicActive();
+        }
     }
 
     /** 다른 앱(유튜브 등)에서 영상·음악 소리가 나는 중인지. 내 TTS/삐 소리는 제외 */
@@ -3079,15 +3113,21 @@ public class MainActivity extends Activity {
      * 6.7: 앱 열기 같은 큰 동작은 명확한 지시 문장일 때만 실행한다.
      * 앱 이름 언급, 영상 대사, 주변 대화만으로는 실행하지 않는다.
      */
+    /** 영상 대사 인용·언급인지 (6.9: 이것만은 실행 시도도 하지 않는다) */
+    private boolean isQuotedMention(String text) {
+        if (text == null) return false;
+        String x = text.trim().toLowerCase(Locale.ROOT);
+        return containsAnyLower(x, "라고 말", "라고 했", "대사", "자막",
+                "영상에서 말", "단어가 나왔",
+                "he said", "she said", "the video says");
+    }
+
     private boolean isExplicitVoiceCommand(String text) {
         if (text == null) return false;
         String x = text.trim().toLowerCase(Locale.ROOT);
         String compact = x.replaceAll("[\\s\\p{Punct}]+", "");
         if (compact.isEmpty() || compact.length() > 160) return false;
-        if (containsAnyLower(x, "라고 말", "라고 했", "대사", "자막",
-                "영상에서 말", "he said", "she said", "the video says")) {
-            return false;
-        }
+        if (isQuotedMention(text)) return false;
         if (MediaControl.parse(text) != MediaControl.NONE) return true;
         if (MediaControl.isPausePriority(text)) return true;   // 6.8 최우선
         if (Lang.isStopWord(text)) return true;
@@ -3110,7 +3150,25 @@ public class MainActivity extends Activity {
                 "이동해", "들어가줘", "확인해줘", "설명해줘",
                 "분석해줘", "키워줘", "줄여줘", "바꿔줘", "걸어줘",
                 "맞춰줘", "시작해줘", "멈춰줘", "그만해줘",
-                "스크롤해줘")) {
+                "스크롤해줘",
+                // 6.9: 이동 지시 ("유튜브 홈 화면으로 가" 등)
+                "홈화면", "홈으로", "홈에가", "메인화면", "처음화면",
+                "으로가", "로가줘", "가줘", "가주세요", "돌아가",
+                "뒤로가", "앞으로가", "나가줘", "들어가", "이동해줘",
+                // 6.9: 지시 동사가 들어간 문장은 지시로 인정
+                "열어", "보여", "틀어", "내려", "올려", "눌러",
+                "해줘", "해주세요", "해봐", "좀해")) {
+            return true;
+        }
+        // 6.9: "~으로 가", "~해"처럼 지시로 끝나는 짧은 문장
+        if (compact.length() >= 3 && compact.length() <= 40
+                && (compact.endsWith("으로가") || compact.endsWith("로가")
+                    || compact.endsWith("가자") || compact.endsWith("해줘")
+                    || compact.endsWith("주세요"))) {
+            return true;
+        }
+        if (containsAnyLower(x, "go home", "go to ", "take me to",
+                "back to home", "home screen")) {
             return true;
         }
         if (containsAnyLower(x,
@@ -3238,7 +3296,7 @@ public class MainActivity extends Activity {
         MediaControl.send(this, MediaControl.PAUSE);
         if (youtubeForeground() || isYouTubeGoal(heard)
                 || isYouTubeGoal(currentGoal)) {
-            startYouTubePausedHold("priorityPause", 20000, false);
+            startYouTubePausedHold("priorityPause", 120000, false);
         }
         finishListenMedia(reason);
         DiagLog.log("media", "일시정지 최우선 실행 reason=" + reason
@@ -3363,13 +3421,20 @@ public class MainActivity extends Activity {
                     "weakOwnerEvidence");
             return;
         }
-        // 6.7 핵심 게이트 2: 명확한 지시 문장이 아니면 실행 금지.
+        // 6.9: 주인 목소리 증거를 통과했으면, 지시가 애매해도 거부
+        // 말풍선으로 끝내지 않는다. 들은 말을 보여주고 실행을 시도한다.
+        // 영상 대사 인용·언급만은 시도도 하지 않는다.
         if (!isExplicitVoiceCommand(text)) {
-            blockHeardCommand(text,
-                    String.format(Locale.getDefault(),
-                            t("unclear_command"), text),
-                    "unclearCommand");
-            return;
+            if (isQuotedMention(text)) {
+                blockHeardCommand(text,
+                        String.format(Locale.getDefault(),
+                                t("unclear_command"), text),
+                        "quotedMention");
+                return;
+            }
+            DiagLog.log("voice", "애매한 지시지만 주인 증거로 실행 시도: " + text);
+            appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + text);
+            showHeardBubbleOnce(text);
         }
         int mediaCmd = MediaControl.parse(text);
         if (mediaCmd != MediaControl.NONE) {
@@ -3557,12 +3622,17 @@ public class MainActivity extends Activity {
                 appendLog(String.format(Locale.getDefault(), t("asr_corrected"), goal));
             }
             ui.post(() -> {
-                if (!isExplicitVoiceCommand(goal)) {
+                if (!isExplicitVoiceCommand(goal) && isQuotedMention(goal)) {
                     blockHeardCommand(goal,
                             String.format(Locale.getDefault(),
                                     t("unclear_command"), goal),
-                            "correctedUnclear");
+                            "correctedQuoted");
                     return;
+                }
+                if (!isExplicitVoiceCommand(goal)) {
+                    // 6.9: 교정 결과가 애매해도 거부하지 않고 실행 시도
+                    DiagLog.log("voice", "교정 후 애매하지만 실행 시도: " + goal);
+                    appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + goal);
                 }
                 showHeardBubbleOnce(goal);
                 if (MediaControl.isPausePriority(goal)) {
@@ -3698,7 +3768,7 @@ public class MainActivity extends Activity {
                 mediaSuppressAutoResume = true;
                 MediaControl.send(this, cmd);
                 if (youtubeForeground() || isYouTubeGoal(goal)) {
-                    startYouTubePausedHold("mediaPause", 20000, false);
+                    startYouTubePausedHold("mediaPause", 120000, false);
                 }
                 msg = "일시정지했어요."; break;
             case MediaControl.NEXT:
@@ -4246,7 +4316,7 @@ public class MainActivity extends Activity {
             // 재생 지시가 없었으므로 일시정지 상태를 유지한다.
             if (ok && youtubeForeground() && !hasPlayInstruction(goal)) {
                 mediaSuppressAutoResume = true;
-                startYouTubePausedHold("scrollInYouTube", 10000, false);
+                startYouTubePausedHold("scrollInYouTube", 60000, false);
             }
             finishListenMedia("scrollDone");   // 스크롤 후 한 번만 재개
             speak(msg);
@@ -4259,16 +4329,69 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** 6.9: 유튜브 홈 화면 이동 지시인지 */
+    private boolean isYouTubeHomeGoal(String goal) {
+        if (goal == null) return false;
+        String x = goal.trim().toLowerCase(Locale.ROOT);
+        String compact = x.replaceAll("[\\s\\p{Punct}]+", "");
+        boolean home = compact.contains("홈화면") || compact.contains("홈으로")
+                || compact.contains("홈에가") || compact.contains("메인화면")
+                || x.contains("home screen") || x.contains("go home");
+        if (!home) return false;
+        return isYouTubeGoal(goal) || youtubeForeground();
+    }
+
+    /** 6.9: 유튜브 홈 탭을 직접 눌러 이동. 실패하면 false로 에이전트에 넘긴다. */
+    private boolean handleYouTubeHomeGoal(String goal) {
+        if (!isYouTubeHomeGoal(goal)) return false;
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        if (svc == null) return false;
+        saveHistory(goal);
+        mediaSuppressAutoResume = true;
+        startYouTubePausedHold("youTubeHomeGoal", 120000, false);
+        Runnable clickHome = () -> {
+            boolean ok = svc.clickByText("홈", "Home", "ホーム", "主页");
+            DiagLog.log("media", "유튜브 홈 탭 클릭 ok=" + ok + " goal=" + goal);
+            if (ok) {
+                MediaControl.send(this, MediaControl.PAUSE);
+                String msg = "유튜브 홈 화면으로 갔어요. 영상은 일시정지 상태예요.";
+                appendLog("🏠 " + msg);
+                setStatus(msg);
+                addBubble(msg, false);
+                finishListenMedia("youTubeHomeGoal");
+                if (voiceMode.get() && !listeningHalted()) restartListening(900);
+            } else {
+                // 홈 탭을 못 찾으면 에이전트 루프로 넘긴다 (재귀 방지:
+                // goal에 표식을 붙이지 않고 직접 루프 진입 함수를 쓴다)
+                appendLog("🏠 홈 탭을 못 찾아 에이전트로 넘겨요: " + goal);
+                suppressYouTubeHomeOnce = true;
+                runCommand(goal, true, false);
+            }
+        };
+        if (youtubeForeground()) {
+            clickHome.run();
+        } else {
+            openApp("유튜브");
+            ui.postDelayed(clickHome, 2500);
+        }
+        return true;
+    }
+
     private void runCommand(String goal, boolean bubbleShown,
                             boolean explicitInput) {
         currentGoal = goal;
         // 6.8: 유튜브를 여는 지시면 재생 지시가 없는 한 일시정지 상태로
         // 둔다. 이미 열려 있어 자동재생 중이어도 눌러서 멈춘다.
         if (isYouTubeOpenWithoutPlay(goal)) {
-            startYouTubePausedHold("openYouTubeGoal", 20000, true);
+            startYouTubePausedHold("openYouTubeGoal", 120000, true);
         } else if (isYouTubeGoal(goal) && hasPlayInstruction(goal)) {
             clearYouTubePausedHold("playYouTubeGoal");
         }
+        // 6.9: "유튜브 홈 화면으로 가"는 에이전트 루프 없이 홈 탭을
+        // 직접 눌러 확실히 이동하고, 영상은 일시정지 상태로 둔다.
+        if (suppressYouTubeHomeOnce) {
+            suppressYouTubeHomeOnce = false;
+        } else if (handleYouTubeHomeGoal(goal)) return;
         // 6.6: 사진/화면 비전과 감성 편집은 접근성 루프보다 먼저 처리한다.
         // 사진 분석은 접근성이 없어도 되고, 화면 캡처만 접근성이 필요하다.
         if (handleVisionGoal(goal, bubbleShown)) return;
@@ -4591,7 +4714,7 @@ public class MainActivity extends Activity {
                 // 6.8: 재생 지시 없이 유튜브 안에서 눌러 영상이 시작되면 멈춘다.
                 if (okClick && youtubeForeground()
                         && !hasPlayInstruction(currentGoal)) {
-                    startYouTubePausedHold("clickInYouTube", 10000, false);
+                    startYouTubePausedHold("clickInYouTube", 60000, false);
                 }
                 return okClick;
             }
@@ -4599,7 +4722,7 @@ public class MainActivity extends Activity {
                 boolean okTap = svc.tap(a.optInt("x"), a.optInt("y"));
                 if (okTap && youtubeForeground()
                         && !hasPlayInstruction(currentGoal)) {
-                    startYouTubePausedHold("tapInYouTube", 10000, false);
+                    startYouTubePausedHold("tapInYouTube", 60000, false);
                 }
                 return okTap;
             }
@@ -4628,7 +4751,7 @@ public class MainActivity extends Activity {
                 mediaSuppressAutoResume = true;
                 MediaControl.send(this, MediaControl.PAUSE);
                 if (youtubeForeground() || isYouTubeGoal(currentGoal)) {
-                    startYouTubePausedHold("agentMediaPause", 20000, false);
+                    startYouTubePausedHold("agentMediaPause", 120000, false);
                 }
                 return true;
             case "media_next":
@@ -4702,7 +4825,7 @@ public class MainActivity extends Activity {
                             .equals(info.activityInfo.packageName)
                             || lower.contains("youtube") || name.contains("유튜브");
                     if (youtube && !hasPlayInstruction(currentGoal)) {
-                        startYouTubePausedHold("openAppYouTube", 20000, true);
+                        startYouTubePausedHold("openAppYouTube", 120000, true);
                     }
                     return true;
                 }
