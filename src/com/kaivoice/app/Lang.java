@@ -274,7 +274,9 @@ public class Lang {
         put("ko","guard_noise","작은 소리·잡음 무시하기");
         put("ko","guard_noise_desc","또렷하지 않은 소리나 너무 짧은 소리는 명령으로 실행하지 않아요.");
         put("ko","guard_confirm","실행 전에 확인하기");
-        put("ko","guard_confirm_desc","들은 명령을 말풍선으로 먼저 보여주고, \"예\"라고 대답해야 실행해요. 주변 소리를 잘못 들었을 때 막아줍니다.");
+        put("ko","guard_confirm_desc","기본은 꺼져 있어요. 켜면 들은 명령을 먼저 보여주고, \"예\"라고 대답해야 실행해요.");
+        put("ko","guard_risky","위험한 동작 전에 확인하기");
+        put("ko","guard_risky_desc","기본은 꺼져 있어요. 켜면 결제·삭제·전송 같은 동작 전에 \"예/아니오\"를 물어봐요.");
         put("ko","guard_voice","내 목소리 확인하기 (선택)");
         put("ko","guard_voice_desc","먼저 아래에서 내 목소리를 등록하세요. 켜면 명령 전에 짧게 목소리를 확인해요. 등록한 목소리와 다르면 무시합니다. 대신 두 번 말해야 해요.");
         put("ko","voice_enroll","🎙 내 목소리 등록하기");
@@ -297,7 +299,9 @@ public class Lang {
         put("en","guard_noise","Ignore faint noise");
         put("en","guard_noise_desc","Unclear or very short sounds are not run as commands.");
         put("en","guard_confirm","Confirm before running");
-        put("en","guard_confirm_desc","Shows what was heard in a bubble first; it runs only if you say yes.");
+        put("en","guard_confirm_desc","Off by default. When on, it shows what was heard first and runs only if you say yes.");
+        put("en","guard_risky","Confirm risky actions");
+        put("en","guard_risky_desc","Off by default. When on, it asks yes/no before payment, deletion, or sending.");
         put("en","guard_voice","Check my voice (optional)");
         put("en","guard_voice_desc","Enroll your voice below first. When on, your voice is briefly checked before each command; a different voice is ignored. You speak twice.");
         put("en","voice_enroll","🎙 Enroll my voice");
