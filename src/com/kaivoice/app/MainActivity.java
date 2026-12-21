@@ -106,7 +106,9 @@ public class MainActivity extends Activity {
     private EditText repoInput;
     private float enrolledPitch() { return prefs.getFloat("voice_pitch", -1f); }
 
-    private TextView statusView, logView, historyView, a11yStatusView, bigMicView, langView, overlayStatusView;
+    private TextView statusView, logView, historyView, a11yStatusView, langView, overlayStatusView;
+    private EqualizerView eqView;   // 메인 화면 이퀄라이저 (4.6)
+    private EqualizerView headerEq; // 헤더 로고 이퀄라이저 (같은 상태로 움직임)
     private LinearLayout chatLayout;
     private Button micButton, stopButton;
     private EditText keyInput, commandInput;
@@ -125,6 +127,23 @@ public class MainActivity extends Activity {
 
     private String langTag() { return prefs.getString("language", "auto"); }
     private String t(String key) { return Lang.s(langTag(), key); }
+
+    /** 이퀄라이저 상태 전달 (4.6): 메인 화면 + 동그라미 팝업 동시 반영 */
+    private void setEq(int state) {
+        ui.post(() -> {
+            if (eqView != null) eqView.setState(state);
+            if (headerEq != null) headerEq.setState(state);
+        });
+        BubbleService.updateEqualizer(state, 0f);
+    }
+
+    /** 실제 목소리 크기(onRmsChanged, 대략 -2~10dB)를 0~1로 바꿔 막대에 반영 */
+    private void setEqLevel(float rmsDb) {
+        float level = Math.max(0f, Math.min(1f, (rmsDb + 2f) / 12f));
+        if (eqView != null) eqView.setLevel(level);
+        if (headerEq != null) headerEq.setLevel(level);
+        BubbleService.updateEqualizer(EqualizerView.LISTENING, level);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -272,22 +291,53 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(root);
 
+        // 헤더 (4.6): 네이비->인디고->블루 대각 그라데이션 + 이퀄라이저 로고
         LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, new int[]{NAVY, BLUE}));
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#0A0F2E"),
+                        Color.parseColor("#312E81"), BLUE}));
         header.setPadding(dp(24), dp(36), dp(24), dp(28));
-        header.addView(label("🎙 KaiVoice", 30, Color.WHITE, true));
+        LinearLayout headerText = new LinearLayout(this);
+        headerText.setOrientation(LinearLayout.VERTICAL);
+        headerText.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        headerText.addView(label("KaiVoice", 30, Color.WHITE, true));
         TextView subtitle = label(t("subtitle"), 15, Color.parseColor("#C7D2FE"), false);
         subtitle.setPadding(0, dp(6), 0, 0);
-        header.addView(subtitle);
+        headerText.addView(subtitle);
+        header.addView(headerText);
+        // 반투명 둥근 상자 안의 흰 이퀄라이저 (앱 아이콘과 같은 모양)
+        android.widget.FrameLayout logoBox = new android.widget.FrameLayout(this);
+        GradientDrawable logoBg = new GradientDrawable();
+        logoBg.setColor(Color.argb(36, 255, 255, 255));
+        logoBg.setCornerRadius(dp(18));
+        logoBg.setStroke(Math.max(1, dp(1)), Color.argb(70, 255, 255, 255));
+        logoBox.setBackground(logoBg);
+        headerEq = new EqualizerView(this);
+        EqualizerView logoEq = headerEq;
+        android.widget.FrameLayout.LayoutParams logoEqLp =
+                new android.widget.FrameLayout.LayoutParams(dp(44), dp(36));
+        logoEqLp.gravity = Gravity.CENTER;
+        logoBox.addView(logoEq, logoEqLp);
+        header.addView(logoBox, new LinearLayout.LayoutParams(dp(68), dp(60)));
         root.addView(header);
 
-        // 큰 듣기 표시
+        // 큰 듣기 표시: 이퀄라이저 막대 (4.6)
+        // 음성 지시 중에는 목소리 크기에 반응해 오르락내리락하고,
+        // 조용히 대기 중에는 낮고 잔잔하게 멈춰 있다.
         LinearLayout statusCard = card();
-        bigMicView = label("🎤", 54, BLUE, true);
-        bigMicView.setGravity(Gravity.CENTER);
-        statusCard.addView(bigMicView);
+        eqView = new EqualizerView(this);
+        eqView.setBarColors(new int[]{
+                Color.parseColor("#06B6D4"), Color.parseColor("#3B82F6"),
+                Color.parseColor("#6366F1"), Color.parseColor("#818CF8"),
+                Color.parseColor("#A855F7")});
+        LinearLayout.LayoutParams eqLp = new LinearLayout.LayoutParams(dp(180), dp(80));
+        eqLp.gravity = Gravity.CENTER_HORIZONTAL;
+        eqLp.setMargins(0, dp(6), 0, dp(6));
+        statusCard.addView(eqView, eqLp);
         statusCard.addView(label(t("status"), 13, SUB, true));
         statusView = label(t("ready"), 19, TEXT, true);
         statusView.setPadding(0, dp(6), 0, 0);
@@ -869,6 +919,7 @@ public class MainActivity extends Activity {
 
     private void ttsFinished() {
         ttsSpeaking.set(false);
+        setEq(EqualizerView.IDLE);
         lastOwnSoundAt = System.currentTimeMillis();
         // 에코가 사라질 시간을 준 뒤 다시 듣기
         ui.postDelayed(this::maybeResumeListening, 400);
@@ -889,10 +940,14 @@ public class MainActivity extends Activity {
         if (tts == null) { initTts(); return; }
         if (ttsReady && text != null && !text.isEmpty()) {
             stopListeningOnly();
+            setEq(EqualizerView.SPEAKING);
             ttsSpeaking.set(true);
             lastOwnSoundAt = System.currentTimeMillis();
             int r = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kaivoice");
-            if (r == TextToSpeech.ERROR) ttsSpeaking.set(false);
+            if (r == TextToSpeech.ERROR) {
+                ttsSpeaking.set(false);
+                setEq(EqualizerView.IDLE);
+            }
         }
     }
 
@@ -991,16 +1046,14 @@ public class MainActivity extends Activity {
         stopListeningOnly();
         unmuteRecognizerBeep();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        ui.post(() -> {
-            micButton.setText(t("start_btn"));
-            bigMicView.setText("🎤");
-            bigMicView.setTextColor(SUB);
-        });
+        setEq(EqualizerView.IDLE);
+        ui.post(() -> micButton.setText(t("start_btn")));
         setStatus(t("stopped"));
     }
 
     private void stopListeningOnly() {
         listening.set(false);
+        setEq(EqualizerView.IDLE);
         ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
     }
 
@@ -1037,10 +1090,7 @@ public class MainActivity extends Activity {
         if (playing && !mediaPaused.get()) {
             mediaPaused.set(true);
             stopListeningOnly();
-            ui.post(() -> {
-                bigMicView.setText("🔇");
-                bigMicView.setTextColor(SUB);
-            });
+            setEq(EqualizerView.IDLE);
             setStatus(t("media_paused"));
             appendLog("🔇 " + t("media_paused"));
         } else if (playing && listening.get()) {
@@ -1090,14 +1140,16 @@ public class MainActivity extends Activity {
                     ui.postDelayed(unmuteRunnable, 700);
                 }
                 @Override public void onBeginningOfSpeech() { }
-                @Override public void onRmsChanged(float v) { }
+                @Override public void onRmsChanged(float v) { setEqLevel(v); }
                 @Override public void onBufferReceived(byte[] b) { }
                 @Override public void onEndOfSpeech() {
                     listening.set(false);
+                    setEq(EqualizerView.IDLE);
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제
                 }
                 @Override public void onError(int error) {
                     listening.set(false);
+                    setEq(EqualizerView.IDLE);
                     muteRecognizerBeep(700);   // 오류 삐 소리 억제
                     if (confirmLatch != null) { restartListeningForConfirm(); return; }
                     if (!voiceMode.get() || running.get()) return;
@@ -1112,6 +1164,7 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onResults(Bundle results) {
                     listening.set(false);
+                    setEq(EqualizerView.IDLE);
                     ArrayList<String> texts = results.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     if (texts == null || texts.isEmpty()) {
@@ -1149,11 +1202,8 @@ public class MainActivity extends Activity {
     }
 
     private void showListening() {
-        ui.post(() -> {
-            bigMicView.setText("🎧");
-            bigMicView.setTextColor(GREEN);
-            statusView.setText(t("listening"));
-        });
+        setEq(EqualizerView.LISTENING);
+        ui.post(() -> statusView.setText(t("listening")));
     }
 
     /** 내 목소리 확인 관문: 짧게 녹음해 등록 음높이와 비교 */
@@ -1161,11 +1211,9 @@ public class MainActivity extends Activity {
         if (gateRecording.get() || !voiceMode.get() || running.get()) return;
         gateRecording.set(true);
         gateStop.set(false);
-        ui.post(() -> {
-            bigMicView.setText("🎙");
-            bigMicView.setTextColor(BLUE);
-            statusView.setText(t("voice_gate"));
-        });
+        setEq(EqualizerView.LISTENING);
+        BubbleService.updateEqualizer(EqualizerView.LISTENING, 0.35f);
+        ui.post(() -> statusView.setText(t("voice_gate")));
         new Thread(() -> {
             float pitch = VoicePrint.record(5, gateStop).pitch;
             gateRecording.set(false);
@@ -1389,11 +1437,10 @@ public class MainActivity extends Activity {
         stopRequested.set(false);
         stopListeningOnly();
         saveHistory(goal);
+        setEq(EqualizerView.THINKING);
         ui.post(() -> {
             logView.setText("");
             stopButton.setVisibility(View.VISIBLE);
-            bigMicView.setText("🤔");
-            bigMicView.setTextColor(BLUE);
         });
         appendLog("🎯 " + goal);
         if (!bubbleShown) addBubble(goal, true);
@@ -1412,6 +1459,8 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 stopButton.setVisibility(View.GONE);
                 setStatus(finalResult);
+                // 음성 대답이 켜져 있으면 speak()가 SPEAKING으로 바꾼다
+                if (!ttsEnabled()) setEq(EqualizerView.IDLE);
             });
             addBubble(finalResult, false);
             speak(finalResult);
@@ -1594,27 +1643,47 @@ public class MainActivity extends Activity {
         appendLog("? " + name);
     }
 
-    /** 대화 말풍선 추가. mine=true: 내 지시(오른쪽 파란색), false: AI 대답(왼쪽 흰색). 오버레이에도 표시 */
+    /**
+     * 대화 말풍선 추가 (4.6: 만화 말풍선).
+     * AI 대답은 왼쪽에 KaiVoice 아이콘이 붙고 꼬리가 아이콘을 가리킨다.
+     * 내 지시는 오른쪽 파란 말풍선에 오른쪽 꼬리. 오버레이에도 표시.
+     */
     private void addBubble(String text, boolean mine) {
         if (text == null || text.isEmpty()) return;
         BubbleService.show(this, text, mine);
         ui.post(() -> {
             if (chatLayout == null) return;
-            TextView b = new TextView(this);
-            b.setText((mine ? "🗣 " : "🤖 ") + text);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(mine ? Gravity.END : Gravity.START);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.setMargins(0, dp(4), 0, dp(4));
+            row.setLayoutParams(rowLp);
+
+            SpeechBubbleTextView b = new SpeechBubbleTextView(this);
+            b.setText(text);
             b.setTextSize(16);
             b.setTextColor(mine ? Color.WHITE : TEXT);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(mine ? BLUE : Color.parseColor("#EEF2FF"));
-            bg.setCornerRadius(dp(18));
-            b.setBackground(bg);
-            b.setPadding(dp(14), dp(10), dp(14), dp(10));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.gravity = mine ? Gravity.END : Gravity.START;
-            lp.setMargins(mine ? dp(48) : 0, dp(4), mine ? 0 : dp(48), dp(4));
-            b.setLayoutParams(lp);
-            chatLayout.addView(b);
+            b.setBubbleStyle(!mine,
+                    mine ? BLUE : Color.parseColor("#EEF2FF"),
+                    mine ? Color.TRANSPARENT : Color.parseColor("#E0E7FF"));
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            b.setMaxWidth(screenW - dp(150));
+            b.setElevation(dp(1));
+
+            if (!mine) {
+                KaiAvatarView avatar = new KaiAvatarView(this);
+                LinearLayout.LayoutParams avLp =
+                        new LinearLayout.LayoutParams(dp(38), dp(38));
+                avLp.setMargins(0, dp(2), dp(4), 0);
+                row.addView(avatar, avLp);
+                row.addView(b);
+            } else {
+                row.addView(b);
+            }
+            chatLayout.addView(row);
             while (chatLayout.getChildCount() > 30) chatLayout.removeViewAt(0);
         });
     }
