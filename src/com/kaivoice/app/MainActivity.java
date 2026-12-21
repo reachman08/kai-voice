@@ -5971,8 +5971,11 @@ public class MainActivity extends Activity {
             if (svc == null) return t("need_a11y");
             setStatus(t("thinking") + " (" + step + ")");
             String screen = svc.dumpScreen();
-            JSONObject action = GeminiClient.nextAction(
-                    apiKey, goal, history.toString(), screen, langName);
+            // 8.6: Groq 키가 있으면 화면 판단을 Gemini/Groq 번갈아
+            // 나눠 쓰고, 한쪽 실패 시 다른 쪽으로 전환한다.
+            JSONObject action = GeminiClient.nextActionShared(
+                    apiKey, groqApiKey(), goal, history.toString(),
+                    screen, langName);
             String type = action.optString("action", "wait");
             String reason = action.optString("reason", "");
             appendLog("[" + step + "] " + type + (reason.isEmpty() ? "" : " - " + reason));

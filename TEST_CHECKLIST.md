@@ -205,3 +205,17 @@ plainly what is unverified — do not send silently.
       cancelled and normal listening resumes; no infinite confirm.
 - [ ] No voice enrollment (enrolledPitch=-1): settings shows the
       enrollment guide bubble once only.
+
+## 8.6 additions (Groq agent sharing, approved 2026-12-22)
+- [ ] With a Groq key saved, agent screen judgment alternates
+      Gemini/Groq per step; Groq uses chat completions
+      `openai/gpt-oss-120b` with the same system prompt and the
+      same JSON action format (response_format json_object).
+- [ ] On failure (quota/busy/error) from one provider, the same
+      step immediately switches to the other provider; call count
+      is not reduced. Both failing surfaces the quota error first.
+- [ ] Groq cooldowns are separate for transcription vs agent;
+      one cooling does not block the other. No Groq key -> Gemini
+      only, unchanged behaviour.
+- [ ] Diagnostic log records provider order and switching
+      (`화면 판단 제공자 순서`, `화면 판단 전환`).

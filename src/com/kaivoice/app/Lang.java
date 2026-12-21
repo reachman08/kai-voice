@@ -809,7 +809,7 @@ public class Lang {
         put("ko","groq_status_saved","✅ Groq 키가 저장됐어요: %s");
         put("ko","groq_saved_ok","✅ Groq 키가 저장됐어요");
         put("ko","groq_deleted","Groq 키를 지웠어요. 이제 Gemini만 써요.");
-        put("ko","groq_key_hint","넣어 두면 Gemini가 한도/서버 바쁨으로 막혔을 때 Groq Whisper로 음성을 알아들어요. 키는 이 폰에만 저장돼요.");
+        put("ko","groq_key_hint","넣어 두면 화면 판단을 Gemini와 Groq가 번갈아 나눠 하고, Gemini가 막혔을 때 Groq Whisper로 음성도 알아들어요. 키는 이 폰에만 저장돼요.");
         put("en","groq_api_key","Groq API key (optional)");
         put("en","groq_save_key","Save Groq key");
         put("en","groq_delete_btn","Delete Groq key");
@@ -821,7 +821,7 @@ public class Lang {
         put("en","groq_status_saved","✅ Groq key saved: %s");
         put("en","groq_saved_ok","✅ Groq key saved");
         put("en","groq_deleted","Groq key deleted. Gemini only now.");
-        put("en","groq_key_hint","If set, Groq Whisper transcribes when Gemini is rate-limited or busy. Stored only on this phone.");
+        put("en","groq_key_hint","If set, Gemini and Groq take turns judging the screen, and Groq Whisper transcribes when Gemini is blocked. Stored only on this phone.");
         put("ja","groq_api_key","Groq APIキー（任意）");
         put("ja","groq_save_key","Groqキーを保存");
         put("ja","groq_delete_btn","Groqキーを削除");
@@ -833,7 +833,7 @@ public class Lang {
         put("ja","groq_status_saved","✅ Groqキーを保存しました: %s");
         put("ja","groq_saved_ok","✅ Groqキーを保存しました");
         put("ja","groq_deleted","Groqキーを削除しました。Geminiのみ使います。");
-        put("ja","groq_key_hint","入れるとGeminiが上限/混雑で止まった時にGroq Whisperで聞き取ります。キーはこのスマホにだけ保存されます。");
+        put("ja","groq_key_hint","入れると画面判断をGeminiとGroqが交代で分担し、Geminiが止まった時はGroq Whisperで聞き取ります。キーはこのスマホにだけ保存されます。");
         put("my","groq_api_key","Groq API key (ရွေးချယ်နိုင်)");
         put("my","groq_save_key","Groq key သိမ်းရန်");
         put("my","groq_delete_btn","Groq key ဖျက်ရန်");

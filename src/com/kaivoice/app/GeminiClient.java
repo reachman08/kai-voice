@@ -206,6 +206,59 @@ public class GeminiClient {
         throw last;
     }
 
+    // 8.6: 화면 판단을 Gemini/Groq 번갈아 나눠 쓴다. 단계마다
+    // 제공자가 바뀌어 한도가 나뉘고, 한쪽이 실패하면 다른 쪽으로
+    // 바로 전환한다. 호출 횟수는 줄이지 않는다.
+    private static final java.util.concurrent.atomic.AtomicInteger
+            AGENT_TURN = new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** 번갈아 순서 결정. 순수 로직이라 단위 테스트 가능. */
+    static boolean groqFirstForTurn(int turn) {
+        return (turn & 1) == 1;
+    }
+
+    public static JSONObject nextActionShared(String geminiKey,
+                                              String groqKey, String goal,
+                                              String history, String screen,
+                                              String langEnglishName)
+            throws Exception {
+        if (groqKey == null || groqKey.trim().isEmpty()) {
+            return nextAction(geminiKey, goal, history, screen,
+                    langEnglishName);
+        }
+        String prompt = "목표: " + goal + "\n지금까지 한 동작: " + history
+                + "\n현재 화면:\n" + screen + "\n다음 동작을 JSON 하나로 답해.";
+        boolean groqFirst = groqFirstForTurn(AGENT_TURN.getAndIncrement());
+        DiagLog.log("agent", "화면 판단 제공자 순서 groqFirst=" + groqFirst);
+        Exception firstError;
+        try {
+            return groqFirst
+                    ? GroqClient.nextAction(groqKey.trim(),
+                            systemPrompt(langEnglishName), prompt)
+                    : nextAction(geminiKey, goal, history, screen,
+                            langEnglishName);
+        } catch (Exception e) {
+            firstError = e;
+            DiagLog.log("agent", "화면 판단 전환 groqFirst=" + groqFirst
+                    + " error=" + e.getMessage());
+        }
+        try {
+            return groqFirst
+                    ? nextAction(geminiKey, goal, history, screen,
+                            langEnglishName)
+                    : GroqClient.nextAction(groqKey.trim(),
+                            systemPrompt(langEnglishName), prompt);
+        } catch (Exception secondError) {
+            DiagLog.log("agent", "화면 판단 양쪽 실패 first="
+                    + firstError.getMessage() + " second="
+                    + secondError.getMessage());
+            // 한도 오류를 우선해 남은 시간 안내가 뜨게 한다.
+            if (isQuotaError(secondError)) throw secondError;
+            if (isQuotaError(firstError)) throw firstError;
+            throw secondError;
+        }
+    }
+
     public static String correctCommand(String apiKey, List<String> candidates,
                                         float[] scores, String recentHistory,
                                         String langEnglishName) throws Exception {
