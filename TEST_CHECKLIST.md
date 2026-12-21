@@ -66,3 +66,13 @@ plainly what is unverified — do not send silently.
 - [ ] Search phrases ("로또 1등 후기", "○○ 검색해줘") open YouTube search
       locally instead of going to the agent.
 - [ ] Risky-action (deletion) confirmation asked once per goal.
+
+## 7.8 additions (cursor request, 2026-12-22 00:38 JST)
+- [ ] Overlay cursor moves from its current position (popup / last
+      click) to the target video/button centre with a smooth animation,
+      then clicks with a visible pulse; no instant fixed-coordinate tap.
+- [ ] Cursor applies to centre video, YouTube Home tab, skip button,
+      agent element click and click_xy, long-click, and text-field tap.
+- [ ] Scroll/swipe: cursor travels to the start point and follows the path.
+- [ ] Cursor overlay is not touchable, does not block the click, fades
+      out when idle, and reappears at its last position for the next move.

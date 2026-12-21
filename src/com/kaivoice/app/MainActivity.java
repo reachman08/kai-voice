@@ -4915,10 +4915,11 @@ public class MainActivity extends Activity {
             }
         };
         if (youtubeForeground()) {
-            clickHome.run();
+            // 7.8: 커서 이동 애니메이션을 기다리며 클릭하므로 배경 스레드에서.
+            new Thread(clickHome).start();
         } else {
             openApp("유튜브");
-            ui.postDelayed(clickHome, 2500);
+            ui.postDelayed(() -> new Thread(clickHome).start(), 2500);
         }
         return true;
     }

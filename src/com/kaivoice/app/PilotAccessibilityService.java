@@ -5,8 +5,14 @@ import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -20,6 +26,23 @@ public class PilotAccessibilityService extends AccessibilityService {
     public static volatile PilotAccessibilityService instance;
     private final List<AccessibilityNodeInfo> lastNodes = new ArrayList<>();
     private static final int MAX_NODES = 150;
+
+    // 7.8: 오버레이 커서. 고정 좌표를 바로 누르지 않고, 커서가 현재
+    // 위치에서 목표(영상 카드 중심 등)까지 움직인 뒤 클릭한다.
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private CursorView cursorView;
+    private WindowManager.LayoutParams cursorLp;
+    private android.animation.ValueAnimator cursorAnimator;
+    private volatile float cursorX = -1f;   // 화살표 끝(tip) 좌표
+    private volatile float cursorY = -1f;
+    private final Runnable hideCursorRunnable = () -> {
+        if (cursorView != null) {
+            cursorView.animate().alpha(0f).setDuration(250)
+                    .withEndAction(() -> {
+                        if (cursorView != null) cursorView.setVisibility(View.GONE);
+                    }).start();
+        }
+    };
 
     @Override protected void onServiceConnected() {
         instance = this;
@@ -42,8 +65,197 @@ public class PilotAccessibilityService extends AccessibilityService {
     @Override public void onInterrupt() { }
     @Override public boolean onUnbind(android.content.Intent intent) {
         DiagLog.log("a11y", "접근성 서비스 해제됨");
+        mainHandler.post(this::removeCursor);
         instance = null;
         return super.onUnbind(intent);
+    }
+
+    // ---------- 7.8 오버레이 커서 ----------
+
+    private float cursorDensity() {
+        return getResources().getDisplayMetrics().density;
+    }
+
+    /** 커서 창을 만들고 현재 위치(팝업 위치 또는 마지막 위치)에 띄운다. 메인 스레드 전용. */
+    private boolean ensureCursor() {
+        try {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            if (cursorX < 0) {
+                // 처음에는 팝업(작은 직사각형) 위치에서 출발한다.
+                android.content.SharedPreferences prefs =
+                        getSharedPreferences("kaivoice", MODE_PRIVATE);
+                int px = prefs.getInt("circle_x", dm.widthPixels - (int) (88 * cursorDensity()));
+                int py = prefs.getInt("circle_y", dm.heightPixels / 3);
+                cursorX = px + 36 * cursorDensity();
+                cursorY = py + 29 * cursorDensity();
+            }
+            if (cursorView == null) {
+                cursorView = new CursorView(this);
+                int size = (int) (56 * cursorDensity());
+                cursorLp = new WindowManager.LayoutParams(
+                        size, size,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT);
+                cursorLp.gravity = Gravity.TOP | Gravity.START;
+                if (Build.VERSION.SDK_INT >= 28) {
+                    cursorLp.layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                }
+                placeCursor(cursorX, cursorY);
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                wm.addView(cursorView, cursorLp);
+            }
+            mainHandler.removeCallbacks(hideCursorRunnable);
+            cursorView.animate().cancel();
+            cursorView.setAlpha(1f);
+            cursorView.setVisibility(View.VISIBLE);
+            return true;
+        } catch (Exception e) {
+            DiagLog.log("cursor", "커서 표시 실패: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private void placeCursor(float tipX, float tipY) {
+        cursorX = tipX;
+        cursorY = tipY;
+        if (cursorView == null || cursorLp == null) return;
+        float tip = CursorView.TIP_DP * cursorDensity();
+        cursorLp.x = Math.round(tipX - tip);
+        cursorLp.y = Math.round(tipY - tip);
+        try {
+            WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            wm.updateViewLayout(cursorView, cursorLp);
+        } catch (Exception ignored) { }
+    }
+
+    private void removeCursor() {
+        mainHandler.removeCallbacks(hideCursorRunnable);
+        if (cursorAnimator != null) cursorAnimator.cancel();
+        try {
+            if (cursorView != null) {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                wm.removeView(cursorView);
+            }
+        } catch (Exception ignored) { }
+        cursorView = null;
+        cursorLp = null;
+        cursorAnimator = null;
+    }
+
+    private void scheduleCursorHide() {
+        mainHandler.removeCallbacks(hideCursorRunnable);
+        mainHandler.postDelayed(hideCursorRunnable, 1400);
+    }
+
+    /**
+     * 커서를 현재 위치에서 목표 좌표까지 부드럽게 이동시킨다.
+     * 배경 스레드에서는 도착할 때까지 기다리고 0을 반환한다.
+     * 메인 스레드에서는 애니메이션만 시작하고 이동 시간(ms)을 반환하므로,
+     * 호출 쪽이 그만큼 늦춰 클릭해야 한다.
+     */
+    private long moveCursorTo(int targetX, int targetY) {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        final int tx = Math.max(0, Math.min(dm.widthPixels - 1, targetX));
+        final int ty = Math.max(0, Math.min(dm.heightPixels - 1, targetY));
+        final boolean onMain = Looper.myLooper() == Looper.getMainLooper();
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        final long[] duration = {0};
+        mainHandler.post(() -> {
+            try {
+                if (!ensureCursor()) { latch.countDown(); return; }
+                final float sx = cursorX, sy = cursorY;
+                double dist = Math.hypot(tx - sx, ty - sy);
+                long ms = CursorMath.durationMs(dist, cursorDensity());
+                duration[0] = ms;
+                DiagLog.log("cursor", "커서 이동 (" + Math.round(sx) + "," + Math.round(sy)
+                        + ") -> (" + tx + "," + ty + ") " + ms + "ms");
+                if (cursorAnimator != null) cursorAnimator.cancel();
+                final float[] ctrl = CursorMath.controlPoint(sx, sy, tx, ty);
+                cursorAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                cursorAnimator.setDuration(ms);
+                cursorAnimator.addUpdateListener(anim -> {
+                    float t = CursorMath.ease((Float) anim.getAnimatedValue());
+                    float[] pt = CursorMath.bezier(sx, sy, ctrl[0], ctrl[1], tx, ty, t);
+                    placeCursor(pt[0], pt[1]);
+                });
+                cursorAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(android.animation.Animator a) {
+                        placeCursor(tx, ty);
+                        scheduleCursorHide();
+                        latch.countDown();
+                    }
+                    @Override public void onAnimationCancel(android.animation.Animator a) {
+                        latch.countDown();
+                    }
+                });
+                cursorAnimator.start();
+            } catch (Exception e) {
+                DiagLog.log("cursor", "커서 이동 실패: " + e.getMessage());
+                latch.countDown();
+            }
+        });
+        if (onMain) {
+            // 애니메이션 길이는 거리로 미리 계산해 호출 쪽에 알려준다.
+            float sx = cursorX < 0 ? tx : cursorX;
+            float sy = cursorY < 0 ? ty : cursorY;
+            return CursorMath.durationMs(Math.hypot(tx - sx, ty - sy), cursorDensity());
+        }
+        try {
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return 0;
+    }
+
+    /** 클릭 파동 표시 (비동기). */
+    private void pulseCursor() {
+        mainHandler.post(() -> {
+            if (!ensureCursor()) return;
+            android.animation.ValueAnimator pulse =
+                    android.animation.ValueAnimator.ofFloat(0f, 1f);
+            pulse.setDuration(320);
+            pulse.addUpdateListener(anim -> {
+                if (cursorView != null) {
+                    cursorView.setPulse((Float) anim.getAnimatedValue());
+                }
+            });
+            pulse.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator a) {
+                    if (cursorView != null) cursorView.setPulse(-1f);
+                    scheduleCursorHide();
+                }
+            });
+            pulse.start();
+        });
+    }
+
+    /** 스와이프/스크롤 동안 커서가 경로를 따라간다 (비동기). */
+    private void followCursorAlong(int x1, int y1, int x2, int y2, long ms) {
+        mainHandler.post(() -> {
+            if (!ensureCursor()) return;
+            placeCursor(x1, y1);
+            if (cursorAnimator != null) cursorAnimator.cancel();
+            cursorAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            cursorAnimator.setDuration(Math.max(120, ms));
+            cursorAnimator.addUpdateListener(anim -> {
+                float t = (Float) anim.getAnimatedValue();
+                placeCursor(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+            });
+            cursorAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator a) {
+                    placeCursor(x2, y2);
+                    scheduleCursorHide();
+                }
+            });
+            cursorAnimator.start();
+        });
     }
 
     /**
@@ -126,29 +338,58 @@ public class PilotAccessibilityService extends AccessibilityService {
     public synchronized boolean clickIndex(int idx) {
         AccessibilityNodeInfo node = nodeAt(idx);
         if (node == null) return false;
+        Rect b = new Rect(); node.getBoundsInScreen(b);
+        // 7.8: 커서가 요소 중심으로 움직인 뒤 클릭한다.
+        long wait = (b.width() > 0 && b.height() > 0)
+                ? moveCursorTo(b.centerX(), b.centerY()) : 0;
+        if (wait > 0) {   // 메인 스레드: 도착 후 클릭 예약
+            mainHandler.postDelayed(() -> doClickIndex(idx), wait);
+            return true;
+        }
+        return doClickIndex(idx);
+    }
+
+    private boolean doClickIndex(int idx) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return false;
         if (!node.refresh()) {
             DiagLog.log("a11y", "오래된 요소라 클릭 취소 idx=" + idx);
             return false;
         }
+        pulseCursor();
         AccessibilityNodeInfo cur = node;
         while (cur != null) {
             if (cur.isClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
             cur = cur.getParent();
         }
         Rect b = new Rect(); node.getBoundsInScreen(b);
-        return tap(b.centerX(), b.centerY());
+        return gesture(b.centerX(), b.centerY(), b.centerX(), b.centerY(), 80);
     }
 
     public synchronized boolean longClickIndex(int idx) {
         AccessibilityNodeInfo node = nodeAt(idx);
         if (node == null) return false;
+        Rect b = new Rect(); node.getBoundsInScreen(b);
+        long wait = (b.width() > 0 && b.height() > 0)
+                ? moveCursorTo(b.centerX(), b.centerY()) : 0;
+        if (wait > 0) {
+            mainHandler.postDelayed(() -> doLongClickIndex(idx), wait);
+            return true;
+        }
+        return doLongClickIndex(idx);
+    }
+
+    private boolean doLongClickIndex(int idx) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return false;
+        pulseCursor();
         AccessibilityNodeInfo cur = node;
         while (cur != null) {
             if (cur.isLongClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true;
             cur = cur.getParent();
         }
         Rect b = new Rect(); node.getBoundsInScreen(b);
-        return longTap(b.centerX(), b.centerY());
+        return gesture(b.centerX(), b.centerY(), b.centerX(), b.centerY(), 700);
     }
 
     /**
@@ -188,8 +429,40 @@ public class PilotAccessibilityService extends AccessibilityService {
         return swipeCoords(b.centerX(), y1, b.centerX(), y2, 600);
     }
 
-    public boolean tap(int x, int y) { return gesture(x, y, x, y, 80); }
-    public boolean longTap(int x, int y) { return gesture(x, y, x, y, 700); }
+    /** 7.8: 커서가 목표까지 움직인 뒤 클릭하고 파동을 보여준다. */
+    public boolean tap(int x, int y) {
+        long wait = moveCursorTo(x, y);
+        if (wait > 0) {   // 메인 스레드: 도착 후 클릭 예약
+            mainHandler.postDelayed(() -> {
+                pulseCursor();
+                gesture(x, y, x, y, 80);
+            }, wait);
+            return true;
+        }
+        pulseCursor();
+        boolean ok = gesture(x, y, x, y, 80);
+        sleepQuiet(170);   // 클릭 파동이 보이게 잠깐 유지
+        return ok;
+    }
+
+    public boolean longTap(int x, int y) {
+        long wait = moveCursorTo(x, y);
+        if (wait > 0) {
+            mainHandler.postDelayed(() -> {
+                pulseCursor();
+                gesture(x, y, x, y, 700);
+            }, wait);
+            return true;
+        }
+        pulseCursor();
+        return gesture(x, y, x, y, 700);
+    }
+
+    private void sleepQuiet(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 
     public boolean swipe(boolean down) {
         // 6.1: 세로 스와이프도 한 번에 화면 높이 45%만 (scrollOnce와 동일)
@@ -207,6 +480,9 @@ public class PilotAccessibilityService extends AccessibilityService {
     }
 
     public boolean swipeCoords(int x1, int y1, int x2, int y2, long ms) {
+        // 7.8: 커서가 시작점으로 이동한 뒤 스와이프 경로를 따라간다.
+        moveCursorTo(x1, y1);
+        followCursorAlong(x1, y1, x2, y2, ms);
         return gesture(x1, y1, x2, y2, ms);
     }
 
@@ -250,6 +526,11 @@ public class PilotAccessibilityService extends AccessibilityService {
         if (root == null) return false;
         AccessibilityNodeInfo target = findEditable(root);
         if (target == null) return false;
+        Rect tb = new Rect(); target.getBoundsInScreen(tb);
+        if (tb.width() > 0 && tb.height() > 0) {
+            moveCursorTo(tb.centerX(), tb.centerY());
+            pulseCursor();
+        }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         String value = text;
@@ -348,19 +629,18 @@ public class PilotAccessibilityService extends AccessibilityService {
                 if (r.top > bestTop) { bestTop = r.top; best = n; }
             }
             if (best == null) return false;
-            AccessibilityNodeInfo cur = best;
-            for (int i = 0; i < 5 && cur != null; i++) {
-                if (cur.isClickable()
-                        && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true;
-                }
-                cur = cur.getParent();
-            }
             best.getBoundsInScreen(r);
-            if (r.width() > 0 && r.height() > 0) {
-                return tap(r.centerX(), r.centerY());
+            // 7.8: 커서가 홈 탭 등 목표 중심으로 움직인 뒤 클릭한다.
+            long wait = (r.width() > 0 && r.height() > 0)
+                    ? moveCursorTo(r.centerX(), r.centerY()) : 0;
+            final AccessibilityNodeInfo targetNode = best;
+            final int cx = r.centerX(), cy = r.centerY();
+            if (wait > 0) {
+                mainHandler.postDelayed(
+                        () -> doClickNode(targetNode, cx, cy), wait);
+                return true;
             }
-            return false;
+            return doClickNode(targetNode, cx, cy);
         } catch (Exception e) {
             return false;
         }
@@ -385,19 +665,35 @@ public class PilotAccessibilityService extends AccessibilityService {
                 if (r.top > bestTop) { bestTop = r.top; best = n; }
             }
             if (best == null) return false;
-            AccessibilityNodeInfo cur = best;
-            for (int i = 0; i < 5 && cur != null; i++) {
-                if (cur.isClickable()
-                        && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true;
-                }
-                cur = cur.getParent();
-            }
             best.getBoundsInScreen(r);
-            return tap(r.centerX(), r.centerY());
+            // 7.8: 커서가 스킵 버튼 중심으로 움직인 뒤 클릭한다.
+            long wait = (r.width() > 0 && r.height() > 0)
+                    ? moveCursorTo(r.centerX(), r.centerY()) : 0;
+            final AccessibilityNodeInfo targetNode = best;
+            final int cx = r.centerX(), cy = r.centerY();
+            if (wait > 0) {
+                mainHandler.postDelayed(
+                        () -> doClickNode(targetNode, cx, cy), wait);
+                return true;
+            }
+            return doClickNode(targetNode, cx, cy);
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 커서 도착 후 실제 클릭 (부모 클릭 가능 요소까지 올라가 본다). */
+    private boolean doClickNode(AccessibilityNodeInfo node, int cx, int cy) {
+        pulseCursor();
+        AccessibilityNodeInfo cur = node;
+        for (int i = 0; i < 5 && cur != null; i++) {
+            if (cur.isClickable()
+                    && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true;
+            }
+            cur = cur.getParent();
+        }
+        return gesture(cx, cy, cx, cy, 80);
     }
 
     private void collectByTextContains(AccessibilityNodeInfo node,
