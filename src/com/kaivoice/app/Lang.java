@@ -305,6 +305,8 @@ public class Lang {
         put("ko","voice_gate","🎙 목소리 확인 중이에요. 아무 말이나 짧게 해주세요.");
         put("ko","voice_mismatch","등록된 목소리와 달라서 무시했어요.");
         put("ko","voice_match","✅ 내 목소리 확인됐어요. 이제 명령을 말씀하세요.");
+        put("ko","quiet_stopped","🔇 조용해서 듣기를 멈췄어요. 다시 지시하려면 동그라미를 누르거나 시작 버튼을 눌러주세요.");
+        put("ko","popup_stopped","⏹ 듣기를 멈췄어요. 다시 쓰려면 KaiVoice 앱을 여세요.");
         put("en","guard_title","🛡 Sound guard (ignore video/ambient sound)");
         put("en","guard_media","Pause listening while media plays");
         put("en","guard_media_desc","While a video or music is playing, listening pauses so speech in the video is not taken as your command. It resumes when playback ends.");
@@ -342,6 +344,8 @@ public class Lang {
         put("en","voice_gate","🎙 Checking your voice. Please say something short.");
         put("en","voice_mismatch","That voice differs from the enrolled voice, so I ignored it.");
         put("en","voice_match","✅ Voice confirmed. Now please give your command.");
+        put("en","quiet_stopped","🔇 It was quiet, so I stopped listening. Tap the circle or the start button to give a command again.");
+        put("en","popup_stopped","⏹ Stopped listening. Open the KaiVoice app to use it again.");
     }
 
     /** UI 문구: 선택 언어 -> 영어 폴백 */
