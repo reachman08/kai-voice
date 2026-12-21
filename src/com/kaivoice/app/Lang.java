@@ -801,6 +801,10 @@ public class Lang {
         put("ko","groq_api_key","Groq API 키 (선택)");
         put("ko","groq_save_key","Groq 키 저장하기");
         put("ko","groq_delete_btn","Groq 키 삭제하기");
+        put("ko","groq_key_test_btn","🔍 Groq 키가 정상 작동하는지 테스트하기");
+        put("ko","groq_key_testing","🔍 Groq 키를 테스트하고 있어요… 잠시만 기다려주세요.");
+        put("ko","groq_key_test_ok","✅ Groq 키가 정상 작동해요");
+        put("ko","groq_key_test_fail","❌ Groq 키 테스트 실패: %s");
         put("ko","groq_not_saved","○ Groq 키 없음 (선택 사항이에요. 없으면 Gemini만 써요)");
         put("ko","groq_status_saved","✅ Groq 키가 저장됐어요: %s");
         put("ko","groq_saved_ok","✅ Groq 키가 저장됐어요");
@@ -809,6 +813,10 @@ public class Lang {
         put("en","groq_api_key","Groq API key (optional)");
         put("en","groq_save_key","Save Groq key");
         put("en","groq_delete_btn","Delete Groq key");
+        put("en","groq_key_test_btn","🔍 Test if the Groq key works");
+        put("en","groq_key_testing","🔍 Testing the Groq key… please wait a moment.");
+        put("en","groq_key_test_ok","✅ The Groq key works");
+        put("en","groq_key_test_fail","❌ Groq key test failed: %s");
         put("en","groq_not_saved","○ No Groq key (optional; Gemini only)");
         put("en","groq_status_saved","✅ Groq key saved: %s");
         put("en","groq_saved_ok","✅ Groq key saved");
@@ -817,6 +825,10 @@ public class Lang {
         put("ja","groq_api_key","Groq APIキー（任意）");
         put("ja","groq_save_key","Groqキーを保存");
         put("ja","groq_delete_btn","Groqキーを削除");
+        put("ja","groq_key_test_btn","🔍 Groqキーが正常に動くかテストする");
+        put("ja","groq_key_testing","🔍 Groqキーをテストしています…少しお待ちください。");
+        put("ja","groq_key_test_ok","✅ Groqキーは正常に動いています");
+        put("ja","groq_key_test_fail","❌ Groqキーテスト失敗：%s");
         put("ja","groq_not_saved","○ Groqキーなし（任意です。なければGeminiのみ）");
         put("ja","groq_status_saved","✅ Groqキーを保存しました: %s");
         put("ja","groq_saved_ok","✅ Groqキーを保存しました");
@@ -825,6 +837,10 @@ public class Lang {
         put("my","groq_api_key","Groq API key (ရွေးချယ်နိုင်)");
         put("my","groq_save_key","Groq key သိမ်းရန်");
         put("my","groq_delete_btn","Groq key ဖျက်ရန်");
+        put("my","groq_key_test_btn","🔍 Groq key အလုပ်လုပ်မလုပ် စမ်းသပ်ရန်");
+        put("my","groq_key_testing","🔍 Groq key ကို စမ်းသပ်နေပါတယ်… ခဏစောင့်ပါ။");
+        put("my","groq_key_test_ok","✅ Groq key အလုပ်လုပ်ပါတယ်");
+        put("my","groq_key_test_fail","❌ Groq key စမ်းသပ်မှု မအောင်မြင်ပါ - %s");
         put("my","groq_not_saved","○ Groq key မရှိပါ (ရွေးချယ်နိုင်သည်၊ Gemini သာ သုံးမည်)");
         put("my","groq_status_saved","✅ Groq key သိမ်းပြီးပါပြီ: %s");
         put("my","groq_saved_ok","✅ Groq key သိမ်းပြီးပါပြီ");

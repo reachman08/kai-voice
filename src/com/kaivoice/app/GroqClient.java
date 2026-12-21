@@ -24,7 +24,7 @@ public class GroqClient {
     private static final String MODEL = "whisper-large-v3-turbo";
     // Groq는 브라우저가 아닌 User-Agent를 막은 적이 있어(403) 명시한다.
     private static final String USER_AGENT =
-            "Mozilla/5.0 (Linux; Android) KaiVoice/8.3";
+            "Mozilla/5.0 (Linux; Android) KaiVoice/8.4";
 
     private static final ApiCooldown COOLDOWN = new ApiCooldown();
 
@@ -46,6 +46,67 @@ public class GroqClient {
     }
 
     public static void clearCooldown() { COOLDOWN.clear(); }
+
+    /**
+     * 8.4: 저장된 Groq 키가 정상 작동하는지 가벼운 요청으로 확인한다.
+     * 모델 목록 조회(GET /models)만 하므로 전사 한도를 쓰지 않는다.
+     * 실패 이유는 쉬운 한국어로 던진다.
+     */
+    public static void testKey(String apiKey) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "https://api.groq.com/openai/v1/models").openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        try {
+            int code = conn.getResponseCode();
+            java.io.InputStream stream = code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder sb = new StringBuilder();
+            if (stream != null) {
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(stream, StandardCharsets.UTF_8));
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line);
+                reader.close();
+            }
+            DiagLog.log("groq", "키 테스트 HTTP " + code);
+            if (code >= 200 && code < 300) {
+                clearCooldown();   // 키가 되면 쿨다운도 풀어준다
+                return;
+            }
+            if (code == 429) {
+                long delayMs = ApiCooldown.parseRetryDelayMs(sb.toString(),
+                        conn.getHeaderField("Retry-After"));
+                COOLDOWN.start(System.currentTimeMillis(), delayMs);
+                throw new GroqException(code,
+                        "Groq 무료 한도를 잠시 넘었어요. 약 "
+                                + ApiCooldown.formatRemainingKo(delayMs)
+                                + " 뒤 다시 테스트해 주세요.");
+            }
+            if (code == 503 || code >= 500) {
+                throw new GroqException(code,
+                        "Groq 서버가 잠시 바빠요. 조금 뒤 다시 테스트해 주세요. (오류 "
+                                + code + ")");
+            }
+            if (code == 401 || code == 403) {
+                if (sb.toString().contains("1010")) {
+                    throw new GroqException(code,
+                            "Groq 서버가 접속을 막았어요. 인터넷 연결을 확인하고 "
+                                    + "조금 뒤 다시 테스트해 주세요.");
+                }
+                throw new GroqException(code,
+                        "Groq 키가 맞지 않아요. 키를 다시 복사해서 "
+                                + "저장한 뒤 테스트해 주세요.");
+            }
+            throw new GroqException(code,
+                    "Groq 키 테스트에 실패했어요. (오류 " + code + ")");
+        } finally {
+            conn.disconnect();
+        }
+    }
 
     /**
      * WAV 녹음을 Whisper로 전사한다.

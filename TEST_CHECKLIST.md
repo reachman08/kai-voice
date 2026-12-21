@@ -181,3 +181,16 @@ plainly what is unverified — do not send silently.
       exemptions, eviction), ModelRouter (candidate order, per-model
       cooldown, all-cooling only when both cooling, earliest
       remaining/kind, restore, clear), Groq multipart body fields.
+
+## 8.4 additions (Groq key test button, 2026-12-22)
+- [ ] Groq key test button sits between save and delete, green like
+      the Gemini test button; disabled/faded when no Groq key saved.
+- [ ] Test uses the SAVED key only: unsaved input change asks to
+      save first; no key shows the not-saved message.
+- [ ] Test call is GET /openai/v1/models (Bearer + browser UA),
+      does not consume transcription quota; button disabled with
+      "testing" label while running, restored after.
+- [ ] Result bubble/status/log: success shows masked key; failure
+      reason in plain Korean (wrong key / quota with wait time /
+      server busy / connection blocked / network). Quota failure
+      records Groq cooldown; success clears it.

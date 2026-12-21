@@ -149,7 +149,8 @@ public class MainActivity extends Activity {
     private EditText keyInput, commandInput;
     private EditText groqKeyInput;
     private TextView groqKeyStatusView;
-    private Button groqKeyDeleteButton;
+    private Button groqKeyTestButton, groqKeyDeleteButton;
+    private final AtomicBoolean groqKeyTesting = new AtomicBoolean(false);
     // 5.2: API 키 저장 상태를 분명히 보여주는 표시와 버튼
     private TextView keyStatusView;
     private Button keyTestButton, keyDeleteButton;
@@ -855,6 +856,9 @@ public class MainActivity extends Activity {
         Button saveGroqKey = primaryButton("💾  " + t("groq_save_key"), NAVY);
         saveGroqKey.setOnClickListener(v -> saveGroqKey());
         setCard.addView(saveGroqKey);
+        groqKeyTestButton = primaryButton(t("groq_key_test_btn"), GREEN);
+        groqKeyTestButton.setOnClickListener(v -> testGroqKey());
+        setCard.addView(groqKeyTestButton);
         groqKeyDeleteButton = primaryButton(t("groq_delete_btn"), RED);
         groqKeyDeleteButton.setOnClickListener(v -> deleteGroqKey());
         setCard.addView(groqKeyDeleteButton);
@@ -1571,6 +1575,10 @@ public class MainActivity extends Activity {
             groqKeyStatusView.setText(text);
             groqKeyStatusView.setTextColor(color);
             groqKeyStatusView.setBackground(rounded(bg, 12));
+            if (groqKeyTestButton != null && !groqKeyTesting.get()) {
+                groqKeyTestButton.setEnabled(hasKey);
+                groqKeyTestButton.setAlpha(hasKey ? 1f : 0.45f);
+            }
             if (groqKeyDeleteButton != null) {
                 groqKeyDeleteButton.setEnabled(hasKey);
                 groqKeyDeleteButton.setAlpha(hasKey ? 1f : 0.45f);
@@ -1605,6 +1613,64 @@ public class MainActivity extends Activity {
             toast(t("key_save_fail"));
             addBubble(t("key_save_fail"), false);
         }
+    }
+
+    /** 8.4: 저장된 Groq 키 테스트 (Gemini 키 테스트와 같은 방식). */
+    private void testGroqKey() {
+        String saved = groqApiKey();
+        String input = groqKeyInput == null ? ""
+                : groqKeyInput.getText().toString().trim();
+        if (saved.isEmpty()) {
+            toast(t("groq_not_saved"));
+            addBubble(t("groq_not_saved"), false);
+            refreshGroqKeyStatus();
+            return;
+        }
+        if (!input.isEmpty() && !input.equals(saved)) {
+            toast(t("key_unsaved_change"));
+            addBubble(t("key_unsaved_change"), false);
+            refreshGroqKeyStatus();
+            return;
+        }
+        if (!groqKeyTesting.compareAndSet(false, true)) return;
+        ui.post(() -> {
+            if (groqKeyTestButton != null) {
+                groqKeyTestButton.setEnabled(false);
+                groqKeyTestButton.setAlpha(0.45f);
+                groqKeyTestButton.setText(t("groq_key_testing"));
+            }
+        });
+        setStatus(t("groq_key_testing"));
+        addBubble(t("groq_key_testing"), false);
+        new Thread(() -> {
+            String result;
+            try {
+                GroqClient.testKey(saved);
+                result = t("groq_key_test_ok") + "\n"
+                        + String.format(Locale.getDefault(),
+                                t("groq_status_saved"), maskedKey(saved));
+            } catch (Exception e) {
+                String reason = e.getMessage();
+                if (reason == null || reason.trim().isEmpty()
+                        || e instanceof java.io.IOException) {
+                    reason = t("key_test_netfail");
+                }
+                result = String.format(Locale.getDefault(),
+                        t("groq_key_test_fail"), reason);
+            }
+            final String show = result;
+            groqKeyTesting.set(false);
+            ui.post(() -> {
+                if (groqKeyTestButton != null) {
+                    groqKeyTestButton.setText(t("groq_key_test_btn"));
+                }
+                refreshGroqKeyStatus();
+            });
+            toast(show.split("\n")[0]);
+            addBubble(show, false);
+            setStatus(show.split("\n")[0]);
+            appendLog(show);
+        }).start();
     }
 
     private void deleteGroqKey() {
