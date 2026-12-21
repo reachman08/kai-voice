@@ -50,6 +50,8 @@ public class GeminiRecorder {
         public boolean noiseSuppressor = false;
         public boolean echoCanceler = false;
         public boolean gainControl = false;
+        public float baselineRms = 0f;  // 6.2: 말 시작 직전 배경(영상) 소리 수준
+        public float onsetRms = 0f;     // 6.2: 말 시작으로 잡은 프레임 음량
     }
 
     /**
@@ -65,6 +67,19 @@ public class GeminiRecorder {
     public static Result recordUtterance(AtomicBoolean stop, long waitSpeechMs,
                                          long maxRecordMs, long silenceEndMs,
                                          float targetPitch, LevelListener listener) {
+        return recordUtterance(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
+                targetPitch, listener, null);
+    }
+
+    /**
+     * @param onSpeechOnset 근접 음성으로 말 시작을 잡는 순간 호출 (6.2).
+     *                      호출 쪽에서 오디오 포커스를 잡아 영상 소리를
+     *                      덕킹/일시정지 수준으로 낮추는 데 쓴다.
+     */
+    public static Result recordUtterance(AtomicBoolean stop, long waitSpeechMs,
+                                         long maxRecordMs, long silenceEndMs,
+                                         float targetPitch, LevelListener listener,
+                                         Runnable onSpeechOnset) {
         // VOICE_COMMUNICATION은 통화용 잡음 억제/에코 제거가 걸린 소스라
         // 가까운 목소리를 살리는 데 유리하다. 기기마다 음량이 작을 수 있어
         // 마이크 자체가 안 열리면 다음 소스로 재시도한다.
@@ -75,7 +90,7 @@ public class GeminiRecorder {
         Result best = null;
         for (int source : sources) {
             Result r = recordOnce(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
-                    targetPitch, listener, source);
+                    targetPitch, listener, source, onSpeechOnset);
             if (r.error == OK || r.error == NO_SPEECH || r.error == STOPPED) return r;
             if (best == null || r.maxRms > best.maxRms) best = r;
             if (stop != null && stop.get()) break;
@@ -88,7 +103,7 @@ public class GeminiRecorder {
     private static Result recordOnce(AtomicBoolean stop, long waitSpeechMs,
                                      long maxRecordMs, long silenceEndMs,
                                      float targetPitch, LevelListener listener,
-                                     int source) {
+                                     int source, Runnable onSpeechOnset) {
         Result result = new Result();
         result.source = source;
         int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
@@ -142,6 +157,13 @@ public class GeminiRecorder {
             // 주변 소음 수준(노이즈 플로어)을 천천히 따라가며 적응한다.
             // 처음에는 아주 낮게 잡아 작은 목소리도 말 시작으로 인정한다.
             double noiseFloor = 0.004;
+            // 6.2: 배경 소리(유튜브 영상 속 대화 등) 수준을 계속 따라가는 기준선.
+            // 영상 대사는 이 기준선에 흡수돼 말 시작으로 잡히지 않고,
+            // 폰 가까이에서 갑자기 커지는 사용자 목소리만 기준선을 확 넘어
+            // 명령 시작으로 잡힌다.
+            double baseline = 0.004;
+            double onsetBaseline = 0;
+            double onsetRms = 0;
             double maxRms = 0;
             boolean speechStarted = false;
             int speechFrames = 0;        // 말소리로 판정된 프레임 수
@@ -175,26 +197,37 @@ public class GeminiRecorder {
                     listener.onLevel(level, (float) rms);
                 }
 
-                // 말소리 판정: 노이즈 플로어보다 확실히 크거나, 절대 기준으로
-                // 충분히 큰 소리. 시끄러운 곳에서는 플로어가 올라가 기준도 오른다.
-                double threshold = Math.max(0.008, noiseFloor * 2.8);
-                boolean loud = rms > threshold;
+                // 말소리 판정 (6.2): 배경 기준선보다 갑자기 확 커진 소리만
+                // 명령 시작으로 본다. 영상 속 대화는 기준선에 흡수되고,
+                // 근접 음성은 기준선을 넘어 잡힌다. 조용한 곳에서는 절대
+                // 하한(0.007)만 넘어도 작은 목소리가 잡힌다.
+                double threshold = Math.max(0.007, baseline * 1.8);
+                boolean loud = rms > threshold || rms > 0.07;
                 if (!speechStarted) {
-                    // 말 시작 전에는 프리롤만 보관하고, 소음 수준을 학습한다.
-                    // 단, 큰 소리가 나는 프레임으로는 플로어를 올리지 않는다
-                    // (말 시작을 소음으로 학습해 버리면 안 되므로).
+                    // 말 시작 전에는 프리롤만 보관하고, 배경 수준을 학습한다.
+                    // 후보로 큰 소리가 나는 동안에는 기준선을 얼려서,
+                    // 사용자 목소리 시작을 배경으로 학습해 버리지 않는다.
                     preRoll.addLast(frame.clone());
                     while (preRoll.size() > preRollFrames) preRoll.removeFirst();
-                    if (!loud) {
-                        noiseFloor = noiseFloor * 0.95 + rms * 0.05;
-                        if (noiseFloor < 0.002) noiseFloor = 0.002;
-                        if (noiseFloor > 0.08) noiseFloor = 0.08;
-                    }
                     loudRun = loud ? loudRun + 1 : 0;
+                    if (loudRun == 0) {
+                        baseline = baseline * 0.97 + Math.min(rms, 0.12) * 0.03;
+                        if (baseline < 0.002) baseline = 0.002;
+                        if (baseline > 0.08) baseline = 0.08;
+                        noiseFloor = baseline;
+                    }
                     waitedMs += frameMs;
-                    if (loudRun >= 2) {
-                        // 말 시작: 프리롤부터 WAV에 넣어 첫 음절이 잘리지 않게
+                    if (loudRun >= 3) {
+                        // 말 시작: 프리롤부터 WAV에 넣어 첫 음절이 잘리지 않게.
+                        // 이 순간 영상 소리를 낮추도록(덕킹) 호출 쪽에 알린다.
                         speechStarted = true;
+                        onsetBaseline = baseline;
+                        onsetRms = rms;
+                        result.baselineRms = (float) onsetBaseline;
+                        result.onsetRms = (float) onsetRms;
+                        if (onSpeechOnset != null) {
+                            try { onSpeechOnset.run(); } catch (Exception ignored) { }
+                        }
                         for (short[] pre : preRoll) writePcm(pcm, pre, pre.length);
                         preRoll.clear();
                         speechFrames = loudRun;
@@ -206,10 +239,14 @@ public class GeminiRecorder {
                     continue;
                 }
 
-                // 말하는 중: 전부 녹음하고, 침묵이 길어지면 종료
+                // 말하는 중: 전부 녹음하고, 침묵이 길어지면 종료.
+                // 시작 순간 영상 소리가 덕킹돼 배경이 낮아지므로, 종료 판정
+                // 기준은 시작 기준보다 낮게 잡아 사용자 목소리가 이어지는
+                // 동안 끊기지 않게 한다 (6.2).
                 writePcm(pcm, frame, n);
                 recordedMs += frameMs;
-                if (loud) {
+                boolean speaking = rms > Math.max(0.006, onsetBaseline * 0.55);
+                if (speaking) {
                     speechFrames++;
                     silenceMs = 0;
                 } else {
@@ -257,6 +294,8 @@ public class GeminiRecorder {
                     + " speechMs=" + result.speechMs
                     + " maxRms=" + String.format(java.util.Locale.US, "%.4f", result.maxRms)
                     + " noiseFloor=" + String.format(java.util.Locale.US, "%.4f", result.noiseFloor)
+                    + " baseline=" + String.format(java.util.Locale.US, "%.4f", result.baselineRms)
+                    + " onsetRms=" + String.format(java.util.Locale.US, "%.4f", result.onsetRms)
                     + " source=" + source
                     + " ns=" + result.noiseSuppressor
                     + " aec=" + result.echoCanceler

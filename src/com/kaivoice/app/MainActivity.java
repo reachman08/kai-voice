@@ -197,6 +197,12 @@ public class MainActivity extends Activity {
     private volatile int transcribeFails = 0;
     private volatile long lastNotHeardBubbleAt = 0;
     private android.media.AudioFocusRequest audioFocusRequest;
+    // 6.2: 영상 속 대화 중에도 사용자 목소리를 잡기 위한 덕킹 포커스.
+    // 근접 음성이 잡히는 순간 AUDIOFOCUS_GAIN_TRANSIENT로 영상 소리를
+    // 덕킹/일시정지 수준으로 낮추고, 명령 처리 후 반환해 재생을 되돌린다.
+    private android.media.AudioFocusRequest listenFocusRequest;
+    private final AtomicBoolean listenDucking = new AtomicBoolean(false);
+    private volatile boolean heardViaGemini = false;
     private static boolean crashLoggerInstalled = false;
 
     private String langTag() { return prefs.getString("language", "auto"); }
@@ -1684,6 +1690,50 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    /** 6.2: 근접 음성이 잡힌 순간 영상 소리를 낮춘다 (덕킹/일시정지) */
+    private void requestListenDuck() {
+        if (audioManager == null || listenDucking.get()) return;
+        try {
+            int res;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (listenFocusRequest == null) {
+                    listenFocusRequest = new android.media.AudioFocusRequest.Builder(
+                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build())
+                            .setOnAudioFocusChangeListener(change ->
+                                    DiagLog.log("audio", "duck focus change " + change))
+                            .build();
+                }
+                res = audioManager.requestAudioFocus(listenFocusRequest);
+            } else {
+                res = audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+            }
+            boolean granted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            listenDucking.set(granted);
+            DiagLog.log("audio", "덕킹 요청 granted=" + granted
+                    + " mediaPlaying=" + otherMediaPlaying());
+        } catch (Exception e) {
+            DiagLog.log("audio", "덕킹 요청 실패: " + e.getMessage());
+        }
+    }
+
+    /** 6.2: 명령 처리 후 포커스를 반환해 영상 재생을 되돌린다 */
+    private void abandonListenDuck(String reason) {
+        if (audioManager == null || !listenDucking.getAndSet(false)) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && listenFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(listenFocusRequest);
+            } else {
+                audioManager.abandonAudioFocus(null);
+            }
+            DiagLog.log("audio", "덕킹 반환 reason=" + reason);
+        } catch (Exception ignored) { }
+    }
+
     private void ttsFinished() {
         ttsSpeaking.set(false);
         abandonTtsAudioFocus();
@@ -2012,6 +2062,7 @@ public class MainActivity extends Activity {
         listening.set(false);
         asrSessionActive.set(false);
         recorderStop.set(true);   // 6.0: 직접 녹음 중이면 즉시 중단
+        abandonListenDuck("stopListening");   // 6.2: 영상 소리 복원
         setEq(EqualizerView.IDLE);
         ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
     }
@@ -2040,6 +2091,13 @@ public class MainActivity extends Activity {
     private void checkMediaGuard() {
         if (listeningHalted() || !voiceMode.get() || running.get() || confirmLatch != null) return;
         if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
+        if (geminiAudio()) {
+            // 6.2: 직접 녹음+Gemini 전사에서는 영상 재생 중에도 계속 듣는다.
+            // 영상 대사는 VAD 기준선과 전사 프롬프트로 걸러내고,
+            // 근접 음성이 잡히면 덕킹으로 영상 소리를 낮춘다.
+            if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
+            return;
+        }
         if (!guardMedia() || mediaListen()) {
             // 미디어 명령 듣기가 켜져 있으면 재생 중에도 듣되, 미디어 명령만 실행한다
             if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
@@ -2243,6 +2301,7 @@ public class MainActivity extends Activity {
                     float[] scores = results.getFloatArray(
                             SpeechRecognizer.CONFIDENCE_SCORES);
                     noteDetectedLanguage(results);   // 4.9 감지 언어 표시
+                    heardViaGemini = false;
                     handleHeardCandidates(texts, scores);
                 }
                 @Override public void onLanguageDetection(Bundle p) {
@@ -2375,11 +2434,8 @@ public class MainActivity extends Activity {
             ui.postDelayed(this::maybeResumeListening, 500);
             return;
         }
-        if (confirmLatch == null && guardMedia() && !mediaListen() && otherMediaPlaying()) {
-            mediaPaused.set(true);          // 영상 소리 중에는 듣지 않음
-            checkMediaGuard();
-            return;
-        }
+        // 6.2: 영상 속 대화 중이어도 듣기를 멈추지 않는다. 배경 대사는
+        // VAD 기준선에 흡수되고, 사용자 근접 음성이 잡히면 덕킹한다.
         final String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
             // 키가 없으면 전사할 수 없다. 분명히 안내하고 멈춘다.
@@ -2406,6 +2462,7 @@ public class MainActivity extends Activity {
         DiagLog.log("rec", "listenOnceGemini #" + asrRestartCount
                 + " lang=" + Lang.effectiveTag(langTag())
                 + " fg=" + foreground.get() + " confirm=" + confirming
+                + " mediaPlaying=" + otherMediaPlaying()
                 + " 무음연속=" + silentFails);
         showListening();
         // 확인 대답은 짧게(대기 10초/최대 6초/침묵 0.9초),
@@ -2427,7 +2484,8 @@ public class MainActivity extends Activity {
                             noteVoiceActivity("rec-rms", rmsDb);
                         }
                         setEqLevel01(level, rms);
-                    });
+                    },
+                    this::requestListenDuck);   // 6.2: 근접 음성 순간 영상 덕킹
             listening.set(false);
             asrSessionActive.set(false);
             handleRecordedUtterance(apiKey, r, confirming);
@@ -2441,12 +2499,17 @@ public class MainActivity extends Activity {
                 + " durationMs=" + r.durationMs + " speechMs=" + r.speechMs
                 + " maxRms=" + String.format(Locale.US, "%.4f", r.maxRms)
                 + " pitch=" + Math.round(r.pitch)
+                + " baseline=" + String.format(Locale.US, "%.4f", r.baselineRms)
+                + " onsetRms=" + String.format(Locale.US, "%.4f", r.onsetRms)
+                + " ducking=" + listenDucking.get()
                 + " confirm=" + confirming);
         if (r.error == GeminiRecorder.STOPPED) {
+            abandonListenDuck("stopped");
             setEq(EqualizerView.IDLE);
             return;
         }
         if (r.error == GeminiRecorder.MIC_ERROR) {
+            abandonListenDuck("micError");
             // 마이크 소리가 전혀 안 들어옴: 권한/충돌 안내를 분명히 보여준다
             boolean permissionGranted = checkSelfPermission(
                     Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
@@ -2477,6 +2540,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (r.error == GeminiRecorder.NO_SPEECH || r.wav == null) {
+            abandonListenDuck("noSpeech");
             // 말이 없었으면 API를 부르지 않고 조용히 다시 대기한다
             setEq(EqualizerView.IDLE);
             if (confirmLatch != null) restartListeningForConfirm();
@@ -2493,6 +2557,7 @@ public class MainActivity extends Activity {
                     + " enrolled=" + Math.round(enrolledPitch())
                     + " diffSemitones=" + String.format(Locale.US, "%.1f", diff));
             if (!VoicePrint.matches(enrolledPitch(), r.pitch) && diff > 6.0) {
+                abandonListenDuck("voiceMismatch");
                 appendLog("🚫 " + t("voice_mismatch"));
                 addBubble(t("voice_mismatch"), false);
                 setEq(EqualizerView.WARN);
@@ -2518,18 +2583,22 @@ public class MainActivity extends Activity {
             transcribing.set(false);
             // 전사하는 동안 사용자가 멈췄으면(팝업 끄기/종료) 실행하지 않는다
             if (confirming && confirmLatch == null) {
+                abandonListenDuck("confirmDone");
                 DiagLog.log("rec", "확인 전사 도착했지만 확인이 이미 끝나 버림");
                 return;
             }
             if (!confirming && (listeningHalted() || !voiceMode.get())) {
+                abandonListenDuck("halted");
                 DiagLog.log("rec", "전사 도착했지만 듣기가 멈춰 있어 실행 안 함");
                 addBubble(t("popup_off"), false);
                 return;
             }
             DiagLog.log("rec", "전사 결과 confirm=" + confirming
+                    + " ducking=" + listenDucking.get()
                     + " text=" + (text == null ? "(오류)" : text)
                     + (errorMsg != null ? " error=" + errorMsg : ""));
             if (errorMsg != null) {
+                abandonListenDuck("transcribeError");
                 transcribeFails++;
                 setEq(EqualizerView.WARN);
                 setStatus(errorMsg);
@@ -2553,6 +2622,7 @@ public class MainActivity extends Activity {
             }
             transcribeFails = 0;
             if (text == null || text.trim().isEmpty()) {
+                abandonListenDuck("noCommand");   // 영상 대사뿐이면 재생 복귀
                 // 소리는 있었지만 명령으로 들리지 않음.
                 // 영상 소리 중이면 조용히 다시 듣고, 말풍선은 너무 자주 띄우지 않는다
                 // (주변 대화/TV 소리마다 말풍선이 반복되는 것 방지).
@@ -2580,6 +2650,8 @@ public class MainActivity extends Activity {
             // 전사 결과는 한 줄이므로 후보 교정은 다시 하지 않는다.
             ArrayList<String> texts = new ArrayList<>();
             texts.add(heard);
+            heardViaGemini = true;   // 6.2: 영상 중에도 명령 실행 허용 표시
+            abandonListenDuck("command");   // 명령 처리 시작, 영상 재생 복귀
             ui.post(() -> handleHeardCandidates(texts, null));
         }).start();
     }
@@ -2664,6 +2736,10 @@ public class MainActivity extends Activity {
 
     /** 들은 말 처리: 후보 중 가장 좋은 것 선택 -> 확인 답변/종료/잡음/일반 명령 */
     private void handleHeardCandidates(ArrayList<String> rawTexts, float[] rawScores) {
+        // 6.2: Gemini 전사는 배경 영상 대사를 이미 걸러낸 결과라,
+        // 영상 재생 중이어도 사용자 명령으로 실행한다.
+        final boolean viaGemini = heardViaGemini;
+        heardViaGemini = false;
         // 5.1: 이미 명령을 실행/교정 중이면 같은 인식 결과가 또 들어와도 중복 처리하지 않는다
         if ((running.get() || correcting.get()) && confirmLatch == null) {
             appendLog("⏭ " + t("already_running"));
@@ -2706,8 +2782,9 @@ public class MainActivity extends Activity {
         appendLog("🗣 " + String.format(Locale.getDefault(), t("asr_candidates"), candLog.toString()));
 
         if (confirmLatch != null) {
-            // 영상 소리가 나는 중의 "예"는 내 대답으로 치지 않음 (버튼으로는 가능)
-            if (guardMedia() && otherMediaPlaying()) {
+            // 영상 소리가 나는 중의 "예"는 내 대답으로 치지 않음 (버튼으로는 가능).
+            // 단, Gemini 전사는 배경 대사를 걸러낸 결과라 허용한다 (6.2).
+            if (!viaGemini && guardMedia() && otherMediaPlaying()) {
                 appendLog("🔇 " + t("media_paused"));
                 restartListeningForConfirm();
                 return;
@@ -2729,7 +2806,7 @@ public class MainActivity extends Activity {
             handleMediaCommand(text, mediaCmd);
             return;
         }
-        if (mediaListen() && guardMedia() && otherMediaPlaying()) {
+        if (!viaGemini && mediaListen() && guardMedia() && otherMediaPlaying()) {
             appendLog("🔇 " + t("media_only") + " (" + text + ")");
             setStatus(t("media_only"));
             long now = System.currentTimeMillis();
