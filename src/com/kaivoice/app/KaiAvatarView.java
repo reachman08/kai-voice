@@ -12,8 +12,8 @@ import android.os.SystemClock;
 import android.view.View;
 
 /**
- * KaiVoice 아이콘 아바타 (5.0).
- * 살짝 직사각형(가로가 조금 더 긴 둥근 사각형) 유리 질감 안에
+ * KaiVoice 아이콘 아바타 (5.0, 5.1 아이보리 블러).
+ * 살짝 직사각형(가로가 조금 더 긴 둥근 사각형) 아이보리 유리 질감 안에
  * 블록 세그먼트 이퀄라이저(파랑->보라)와 은은한 반사.
  * 말풍선 옆에 만화처럼 붙고, animate=true면 막대가 움직인다.
  */
@@ -55,12 +55,12 @@ public class KaiAvatarView extends View {
         float radius = boxH * 0.30f;
         rect.set(0.5f, top, w - 0.5f, top + boxH);
 
-        // 유리 배경: 반투명 그라데이션 (뒤가 비치는 느낌)
+        // 아이보리 블러 배경 (5.1): 따뜻한 아이보리 반투명 그라데이션
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(new LinearGradient(0, top, w, top + boxH,
-                new int[]{Color.argb(215, 30, 41, 99),
-                        Color.argb(195, 49, 46, 129),
-                        Color.argb(205, 37, 58, 180)},
+                new int[]{Color.argb(232, 255, 255, 240),
+                        Color.argb(218, 250, 243, 224),
+                        Color.argb(228, 245, 238, 220)},
                 null, Shader.TileMode.CLAMP));
         canvas.drawRoundRect(rect, radius, radius, paint);
 
@@ -70,16 +70,16 @@ public class KaiAvatarView extends View {
         clip.addRoundRect(rect, radius, radius, android.graphics.Path.Direction.CW);
         canvas.clipPath(clip);
         paint.setShader(new RadialGradient(w * 0.22f, top + boxH * 0.25f, w * 0.55f,
-                Color.argb(120, 56, 189, 248), Color.TRANSPARENT,
+                Color.argb(56, 147, 197, 253), Color.TRANSPARENT,
                 Shader.TileMode.CLAMP));
         canvas.drawRect(rect, paint);
         paint.setShader(new RadialGradient(w * 0.85f, top + boxH * 0.8f, w * 0.55f,
-                Color.argb(110, 168, 85, 247), Color.TRANSPARENT,
+                Color.argb(48, 196, 181, 253), Color.TRANSPARENT,
                 Shader.TileMode.CLAMP));
         canvas.drawRect(rect, paint);
         // 위쪽 유리 하이라이트
         paint.setShader(new LinearGradient(0, top, 0, top + boxH * 0.55f,
-                Color.argb(70, 255, 255, 255), Color.TRANSPARENT,
+                Color.argb(90, 255, 255, 255), Color.TRANSPARENT,
                 Shader.TileMode.CLAMP));
         canvas.drawRect(rect, paint);
         paint.setShader(null);
@@ -88,7 +88,7 @@ public class KaiAvatarView extends View {
         // 유리 테두리
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1f, w * 0.022f));
-        paint.setColor(Color.argb(150, 255, 255, 255));
+        paint.setColor(Color.argb(120, 180, 165, 140));
         canvas.drawRoundRect(rect, radius, radius, paint);
         paint.setStyle(Paint.Style.FILL);
 
