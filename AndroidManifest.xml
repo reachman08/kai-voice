@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kaivoice.app"
-    android:versionCode="29"
-    android:versionName="6.5">
+    android:versionCode="30"
+    android:versionName="6.6">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -15,6 +15,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:label="KaiVoice"
@@ -53,6 +56,6 @@
             android:foregroundServiceType="microphone" />
         <provider android:name=".ApkProvider"
             android:authorities="com.kaivoice.app.apkprovider"
-            android:exported="true" android:grantUriPermissions="true" />
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -713,6 +713,73 @@ public class Lang {
         put("my","scroll_down_done","တစ်ကြိမ် အောက်သို့ ဆွဲချပြီးပါပြီ။ ထပ်ဆွဲချရန် ပြန်ပြောပါ။");
         put("my","scroll_up_done","တစ်ကြိမ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။ ထပ်ဆွဲတင်ရန် ပြန်ပြောပါ။");
 
+
+        // 6.6: 사진/화면 비전 + 감성 필터
+        put("ko","vision","📷 사진·화면 보고 답하기");
+        put("ko","vision_desc","사진을 고르거나 카메라로 찍으면 Gemini가 보고 말풍선으로 답해요. 가게 사진이면 보이는 간판·메뉴·분위기를 설명하고, 맛집인지는 사진만으로 단정하지 않아요. 실시간 화면 공유는 아니고, 찍은 순간/고른 사진을 보는 방식이에요.");
+        put("ko","vision_pick","🖼 사진 골라 물어보기");
+        put("ko","vision_camera","📸 카메라로 찍어 물어보기");
+        put("ko","vision_screen","👀 지금 화면 보고 답하기");
+        put("ko","vision_edit","✨ 감성 필터로 편집하기");
+        put("ko","vision_video_note","영상 편집(자르기·합치기)은 다음 단계예요. 지금은 사진 분석과 감성 필터 저장·공유까지 돼요.");
+        put("ko","vision_choose","사진을 어떻게 가져올까요?");
+        put("ko","vision_choose_pick","사진 고르기");
+        put("ko","vision_choose_camera","카메라로 찍기");
+        put("ko","vision_looking","👀 사진을 보고 있어요…");
+        put("ko","vision_editing","✨ 감성 필터를 입히고 있어요…");
+        put("ko","vision_saved","✅ 감성 필터 사진을 갤러리 Pictures/KaiVoice에 저장했어요. 공유할까요?");
+        put("ko","vision_share","인스타그램/공유하기");
+        put("ko","vision_close","닫기");
+        put("ko","vision_cancelled","사진 선택을 취소했어요.");
+        put("en","vision","📷 Ask about a photo or screen");
+        put("en","vision_desc","Pick a photo or take one and Gemini answers in a speech bubble. For a shop photo it describes visible signs, menu and mood without claiming it is a great restaurant from the photo alone. This is not live screen sharing; it looks at the chosen or captured moment.");
+        put("en","vision_pick","🖼 Pick a photo and ask");
+        put("en","vision_camera","📸 Take a photo and ask");
+        put("en","vision_screen","👀 Look at this screen");
+        put("en","vision_edit","✨ Edit with a warm filter");
+        put("en","vision_video_note","Video editing (trimming/joining) is the next step. For now: photo analysis plus warm-filter save/share.");
+        put("en","vision_choose","How should I get the photo?");
+        put("en","vision_choose_pick","Pick a photo");
+        put("en","vision_choose_camera","Take a photo");
+        put("en","vision_looking","👀 Looking at the photo…");
+        put("en","vision_editing","✨ Applying the warm filter…");
+        put("en","vision_saved","✅ Saved the filtered photo to Pictures/KaiVoice. Share it?");
+        put("en","vision_share","Instagram / Share");
+        put("en","vision_close","Close");
+        put("en","vision_cancelled","Photo selection cancelled.");
+        put("ja","vision","📷 写真・画面を見て答える");
+        put("ja","vision_desc","写真を選ぶか撮影すると、Geminiが見て吹き出しで答えます。お店の写真では見える看板・メニュー・雰囲気を説明し、写真だけで名店とは断定しません。リアルタイム画面共有ではなく、その瞬間の写真を見ます。");
+        put("ja","vision_pick","🖼 写真を選んで聞く");
+        put("ja","vision_camera","📸 撮影して聞く");
+        put("ja","vision_screen","👀 今の画面を見る");
+        put("ja","vision_edit","✨ 暖かいフィルターで編集");
+        put("ja","vision_video_note","動画編集（カット・結合）は次の段階です。今は写真分析とフィルター保存・共有までです。");
+        put("ja","vision_choose","写真をどう取得しますか？");
+        put("ja","vision_choose_pick","写真を選ぶ");
+        put("ja","vision_choose_camera","撮影する");
+        put("ja","vision_looking","👀 写真を見ています…");
+        put("ja","vision_editing","✨ フィルターを適用しています…");
+        put("ja","vision_saved","✅ Pictures/KaiVoiceに保存しました。共有しますか？");
+        put("ja","vision_share","Instagram / 共有");
+        put("ja","vision_close","閉じる");
+        put("ja","vision_cancelled","写真選択をキャンセルしました。");
+        put("my","vision","📷 ဓာတ်ပုံ/မျက်နှာပြင်ကို ကြည့်၍ ဖြေရန်");
+        put("my","vision_desc","ဓာတ်ပုံရွေးပါ သို့မဟုတ် ရိုက်ပါ၊ Gemini က ကြည့်၍ စကားပြောပူဖောင်းဖြင့် ဖြေပါမည်။ ဆိုင်ဓာတ်ပုံဆိုလျှင် မြင်ရသော ဆိုင်းဘုတ်၊ မီနူးနှင့် ပတ်ဝန်းကျင်ကို ရှင်းပြပြီး ဓာတ်ပုံတစ်ခုတည်းဖြင့် အရသာကောင်းသည်ဟု မဆုံးဖြတ်ပါ။ တိုက်ရိုက်မျက်နှာပြင် မျှဝေခြင်း မဟုတ်ပါ။");
+        put("my","vision_pick","🖼 ဓာတ်ပုံရွေး၍ မေးရန်");
+        put("my","vision_camera","📸 ဓာတ်ပုံရိုက်၍ မေးရန်");
+        put("my","vision_screen","👀 လက်ရှိမျက်နှာပြင်ကို ကြည့်ရန်");
+        put("my","vision_edit","✨ နွေးထွေးသော filter ဖြင့် ပြင်ရန်");
+        put("my","vision_video_note","ဗီဒီယိုပြင်ဆင်ခြင်း (ဖြတ်ခြင်း/ဆက်ခြင်း) သည် နောက်အဆင့်ဖြစ်သည်။ ယခု ဓာတ်ပုံခွဲခြမ်းခြင်းနှင့် filter သိမ်းဆည်း/မျှဝေခြင်းသာ ရပါသည်။");
+        put("my","vision_choose","ဓာတ်ပုံကို မည်သို့ယူရမည်နည်း?");
+        put("my","vision_choose_pick","ဓာတ်ပုံရွေးရန်");
+        put("my","vision_choose_camera","ဓာတ်ပုံရိုက်ရန်");
+        put("my","vision_looking","👀 ဓာတ်ပုံကို ကြည့်နေသည်…");
+        put("my","vision_editing","✨ filter ထည့်နေသည်…");
+        put("my","vision_saved","✅ Pictures/KaiVoice တွင် သိမ်းပြီးပါပြီ။ မျှဝေမလား?");
+        put("my","vision_share","Instagram / မျှဝေရန်");
+        put("my","vision_close","ပိတ်ရန်");
+        put("my","vision_cancelled","ဓာတ်ပုံရွေးချယ်ခြင်းကို ပယ်ဖျက်လိုက်သည်။");
+
     }
 
     /** UI 문구: 선택 언어 -> 영어 폴백 */

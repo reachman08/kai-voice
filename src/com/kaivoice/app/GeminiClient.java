@@ -200,6 +200,43 @@ public class GeminiClient {
         return line;
     }
 
+
+    /**
+     * 6.6 비전: 사진/화면 이미지를 보고 질문에 답한다.
+     * 가게 사진만으로 맛집이라고 단정하지 않고, 보이는 간판·메뉴·분위기와
+     * 확인이 필요한 점을 구분한다. 사람 얼굴은 누구인지 식별하지 않는다.
+     */
+    public static String analyzeImage(String apiKey, byte[] jpeg, String question,
+                                      String langEnglishName) throws Exception {
+        String system = "너는 KaiVoice의 비전 도우미야. 사용자가 보여준 사진이나 화면을 보고 "
+            + "질문에 답해. 답변은 반드시 " + langEnglishName + " 언어로만 써. "
+            + "사진에 실제로 보이는 것만 근거로 말하고, 보이지 않는 것은 추측이라고 분명히 밝혀. "
+            + "가게 사진이면 간판, 메뉴, 음식, 분위기, 손님/줄 같은 보이는 단서를 설명하되, "
+            + "사진만으로 맛집인지 단정하지 말고 맛·평점은 리뷰나 실제 방문으로 확인해야 한다고 알려줘. "
+            + "사진 감상을 물으면 구도, 빛, 색, 분위기와 더 좋게 찍는 팁을 짧게 말해. "
+            + "인스타그램 감성 편집을 물으면 어떤 톤이 어울리는지 제안해. "
+            + "사람이 보이면 누구인지 식별하거나 이름을 추측하지 말고, 표정·옷·상황만 일반적으로 설명해. "
+            + "개인정보가 보이는 화면이면 꼭 필요한 내용만 요약하고 민감한 번호는 읽지 마. "
+            + "답변은 말풍선에 들어가니 2~5문장으로 짧고 따뜻하게 써.";
+        String prompt = question == null || question.trim().isEmpty()
+                ? "이 사진이 어떤지 설명해줘." : question.trim();
+        JSONObject body = new JSONObject();
+        body.put("systemInstruction", new JSONObject()
+                .put("parts", new JSONArray().put(new JSONObject().put("text", system))));
+        JSONArray parts = new JSONArray();
+        parts.put(new JSONObject().put("inlineData", new JSONObject()
+                .put("mimeType", "image/jpeg")
+                .put("data", android.util.Base64.encodeToString(
+                        jpeg, android.util.Base64.NO_WRAP))));
+        parts.put(new JSONObject().put("text", prompt));
+        body.put("contents", new JSONArray().put(new JSONObject().put("parts", parts)));
+        body.put("generationConfig", new JSONObject()
+                .put("maxOutputTokens", 500)
+                .put("temperature", 0.4));
+        String out = postGenerate(apiKey, body, 20000, 60000);
+        return out == null ? "" : out.trim();
+    }
+
     /**
      * 키 유효성 테스트 (5.2): 아주 가벼운 요청 하나를 보내 본다.
      * 성공하면 조용히 돌아오고, 실패하면 쉬운 말 이유를 담은 예외를 던진다.

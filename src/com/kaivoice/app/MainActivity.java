@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -22,6 +23,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -37,6 +39,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -44,6 +47,7 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -228,6 +232,15 @@ public class MainActivity extends Activity {
     private volatile long mediaPauseGraceUntil = 0;
     private volatile boolean heardViaGemini = false;
     private static boolean crashLoggerInstalled = false;
+
+
+    // 6.6 비전: 사진 선택/카메라/화면 캡처 후 Gemini 분석, 감성 필터 편집
+    private static final int REQ_VISION_PICK = 6601;
+    private static final int REQ_VISION_CAMERA = 6602;
+    private final AtomicBoolean visionBusy = new AtomicBoolean(false);
+    private volatile String pendingVisionQuestion = "";
+    private volatile boolean pendingVisionEdit = false;
+    private volatile File pendingCameraFile;
 
     private String langTag() { return prefs.getString("language", "auto"); }
     private String t(String key) { return Lang.s(langTag(), key); }
@@ -645,6 +658,29 @@ public class MainActivity extends Activity {
         });
         textCard.addView(runText);
         root.addView(textCard);
+
+        // 6.6 비전 카드: 사진/카메라/화면 보고 답하기 + 감성 필터
+        LinearLayout visionCard = card();
+        visionCard.addView(label(t("vision"), 13, SUB, true));
+        TextView visionDesc = label(t("vision_desc"), 13, SUB, false);
+        visionDesc.setPadding(0, dp(8), 0, 0);
+        visionCard.addView(visionDesc);
+        Button visionPick = primaryButton(t("vision_pick"), BLUE);
+        visionPick.setOnClickListener(v -> startVisionPick("", false));
+        visionCard.addView(visionPick);
+        Button visionCamera = primaryButton(t("vision_camera"), NAVY);
+        visionCamera.setOnClickListener(v -> startVisionCamera("", false));
+        visionCard.addView(visionCamera);
+        Button visionScreen = primaryButton(t("vision_screen"), GREEN);
+        visionScreen.setOnClickListener(v -> startVisionScreen(""));
+        visionCard.addView(visionScreen);
+        Button visionEdit = primaryButton(t("vision_edit"), Color.parseColor("#9333EA"));
+        visionEdit.setOnClickListener(v -> chooseVisionSource("", true));
+        visionCard.addView(visionEdit);
+        TextView visionNote = label(t("vision_video_note"), 13, SUB, false);
+        visionNote.setPadding(0, dp(8), 0, 0);
+        visionCard.addView(visionNote);
+        root.addView(visionCard);
 
         LinearLayout logCard = card();
         logCard.addView(label(t("log"), 13, SUB, true));
@@ -2261,7 +2297,7 @@ public class MainActivity extends Activity {
 
     private void restartListening(long delayMs) {
         if (listeningHalted() || !voiceMode.get() || running.get() || correcting.get()
-                || transcribing.get()
+                || transcribing.get() || visionBusy.get()
                 || mediaPaused.get() || ttsSpeaking.get()) return;
         if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
@@ -2270,7 +2306,7 @@ public class MainActivity extends Activity {
         ui.postDelayed(() -> {
             if (token != restartToken) return;
             if (voiceMode.get() && !running.get() && !correcting.get()
-                    && !transcribing.get()
+                    && !transcribing.get() && !visionBusy.get()
                     && !listening.get() && !asrSessionActive.get()) listenOnce();
         }, delayMs);
     }
@@ -3425,6 +3461,382 @@ public class MainActivity extends Activity {
         return false;
     }
 
+
+    // ---------- 6.6 비전: 사진/화면 보고 답하기 + 감성 필터 ----------
+    // Joyride/Skydive식 실시간 화면 공유는 무료 Gemini 구조로 못 하지만,
+    // 찍은 순간·고른 사진·현재 화면 캡처를 Gemini 비전으로 분석해 최대한 가깝게 간다.
+
+    private boolean containsAny(String text, String[] words) {
+        for (String w : words) if (text.contains(w)) return true;
+        return false;
+    }
+
+    private boolean handleVisionGoal(String goal, boolean bubbleShown) {
+        if (goal == null) return false;
+        String g = goal.toLowerCase(Locale.ROOT);
+        boolean videoEdit = containsAny(g, new String[] {
+                "영상 편집", "동영상 편집", "영상 자르", "동영상 자르", "영상 합치",
+                "video edit", "edit video", "trim video", "動画編集", "视频编辑"});
+        boolean edit = containsAny(g, new String[] {
+                "감성", "포토샵", "필터", "인스타그램에 올", "인스타에 올",
+                "filter", "edit this photo", "photo edit", "post this photo",
+                "フィルター", "インスタ", "滤镜", "修图"});
+        boolean screen = containsAny(g, new String[] {
+                "화면 보고", "이 화면", "지금 화면", "화면이 뭐", "screen",
+                "画面を見", "この画面", "屏幕"});
+        boolean camera = containsAny(g, new String[] {
+                "카메라", "찍어", "가게", "맛집", "식당", "camera", "restaurant",
+                "カメラ", "お店", "餐厅", "饭店"});
+        boolean photo = containsAny(g, new String[] {
+                "사진", "이미지", "photo", "picture", "image", "写真", "照片", "图片"});
+        if (!videoEdit && !edit && !screen && !camera && !photo) return false;
+        boolean openAppOnly = containsAny(g, new String[] {
+                "열어줘", "열어 줘", "열어라", "open", "開いて", "打开"})
+                && !containsAny(g, new String[] {
+                "어때", "보고", "맛집", "감성", "편집", "필터", "올리", "찍어"});
+        if (openAppOnly) return false;
+
+        if (!bubbleShown) addBubble(goal, true);
+        saveHistory(goal);
+        stopListeningOnly();
+        abandonListenDuck("visionGoal");
+        DiagLog.log("vision", "비전 명령 videoEdit=" + videoEdit + " edit=" + edit
+                + " screen=" + screen + " camera=" + camera + " photo=" + photo
+                + ": " + goal);
+
+        if (videoEdit) {
+            String msg = t("vision_video_note");
+            setStatus(msg);
+            addBubble(msg, false);
+            speak(msg);
+            restartListening(800);
+            return true;
+        }
+        if (edit) {
+            chooseVisionSource(goal, true);
+            return true;
+        }
+        if (screen && !photo && !camera) {
+            startVisionScreen(goal);
+            return true;
+        }
+        if (camera && !photo) {
+            startVisionCamera(goal, false);
+            return true;
+        }
+        // "이 사진 어때"처럼 사진이 이미 있는 말투면 고르게 하고,
+        // 가게/맛집 맥락이 섞이면 카메라와 사진 중 고르게 한다.
+        if (camera) chooseVisionSource(goal, false);
+        else startVisionPick(goal, false);
+        return true;
+    }
+
+    private void bringToFrontThen(Runnable action) {
+        if (foreground.get()) {
+            ui.post(action);
+            return;
+        }
+        try {
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(intent);
+        } catch (Exception ignored) { }
+        ui.postDelayed(action, 600);
+    }
+
+    private void chooseVisionSource(String question, boolean edit) {
+        bringToFrontThen(() -> {
+            if (isFinishing()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle(t("vision_choose"))
+                    .setItems(new CharSequence[] {
+                            t("vision_choose_pick"), t("vision_choose_camera")},
+                            (dialog, which) -> {
+                                if (which == 0) startVisionPick(question, edit);
+                                else startVisionCamera(question, edit);
+                            })
+                    .setNegativeButton(t("vision_close"), (d, w) -> {
+                        addBubble(t("vision_cancelled"), false);
+                        restartListening(600);
+                    })
+                    .show();
+        });
+    }
+
+    private void startVisionPick(String question, boolean edit) {
+        if (!visionBusy.compareAndSet(false, true)) {
+            addBubble(t("already_running"), false);
+            return;
+        }
+        pendingVisionQuestion = question == null ? "" : question;
+        pendingVisionEdit = edit;
+        stopListeningOnly();
+        abandonListenDuck("visionPick");
+        bringToFrontThen(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("image/*");
+                startActivityForResult(intent, REQ_VISION_PICK);
+            } catch (Exception e) {
+                visionFailed("사진 고르기 화면을 열지 못했어요.");
+            }
+        });
+    }
+
+    private void startVisionCamera(String question, boolean edit) {
+        if (!visionBusy.compareAndSet(false, true)) {
+            addBubble(t("already_running"), false);
+            return;
+        }
+        pendingVisionQuestion = question == null ? "" : question;
+        pendingVisionEdit = edit;
+        stopListeningOnly();
+        abandonListenDuck("visionCamera");
+        bringToFrontThen(() -> {
+            try {
+                File dir = new File(getCacheDir(), "vision");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new Exception("촬영 폴더를 만들지 못했어요.");
+                }
+                String name = "capture_" + System.currentTimeMillis() + ".jpg";
+                pendingCameraFile = new File(dir, name);
+                Uri uri = Uri.parse("content://com.kaivoice.app.apkprovider/vision/" + name);
+                Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                intent.setClipData(ClipData.newRawUri("KaiVoice photo", uri));
+                if (intent.resolveActivity(getPackageManager()) == null) {
+                    visionFailed("카메라 앱을 찾지 못했어요. 사진 고르기를 써주세요.");
+                    return;
+                }
+                startActivityForResult(intent, REQ_VISION_CAMERA);
+            } catch (Exception e) {
+                visionFailed(e.getMessage() == null
+                        ? "카메라를 열지 못했어요." : e.getMessage());
+            }
+        });
+    }
+
+    private void startVisionScreen(String question) {
+        pendingVisionQuestion = question == null ? "" : question;
+        pendingVisionEdit = false;
+        stopListeningOnly();
+        abandonListenDuck("visionScreen");
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        if (svc == null) {
+            String msg = accessibilityEnabledInSettings()
+                    ? t("a11y_not_bound") : t("need_a11y");
+            setEq(EqualizerView.WARN);
+            setStatus(msg);
+            addBubble(msg, false);
+            restartListening(800);
+            return;
+        }
+        if (!visionBusy.compareAndSet(false, true)) {
+            addBubble(t("already_running"), false);
+            return;
+        }
+        setEq(EqualizerView.THINKING);
+        setStatus(t("vision_looking"));
+        // 말풍선/팝업이 캡처에 덜 섞이게 잠깐 기다렸다 찍는다.
+        ui.postDelayed(() -> svc.captureScreenshot((bitmap, error) -> {
+            if (bitmap == null) {
+                visionBusy.set(false);
+                visionFailed(error == null ? "화면 캡처에 실패했어요." : error);
+                return;
+            }
+            analyzeVisionBitmap(bitmap, pendingVisionQuestion);
+        }), 350);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_VISION_PICK && requestCode != REQ_VISION_CAMERA) return;
+        if (resultCode != RESULT_OK) {
+            visionBusy.set(false);
+            addBubble(t("vision_cancelled"), false);
+            setStatus(t("vision_cancelled"));
+            restartListening(600);
+            return;
+        }
+        final boolean edit = pendingVisionEdit;
+        final String question = pendingVisionQuestion;
+        final Uri uri = data == null ? null : data.getData();
+        final File cameraFile = pendingCameraFile;
+        setEq(EqualizerView.THINKING);
+        setStatus(edit ? t("vision_editing") : t("vision_looking"));
+        new Thread(() -> {
+            try {
+                Bitmap bitmap;
+                if (requestCode == REQ_VISION_CAMERA) {
+                    if (cameraFile == null || !cameraFile.exists()
+                            || cameraFile.length() == 0) {
+                        throw new Exception("촬영한 사진을 찾지 못했어요.");
+                    }
+                    bitmap = VisionHelper.decodeFile(cameraFile, edit ? 2048 : 1600);
+                } else {
+                    if (uri == null) throw new Exception("고른 사진을 찾지 못했어요.");
+                    bitmap = VisionHelper.decodeUri(this, uri, edit ? 2048 : 1600);
+                }
+                if (edit) editVisionBitmap(bitmap);
+                else analyzeVisionBitmap(bitmap, question);
+            } catch (Exception e) {
+                visionBusy.set(false);
+                visionFailed(e.getMessage() == null
+                        ? "사진을 읽지 못했어요." : e.getMessage());
+            }
+        }).start();
+    }
+
+    private void analyzeVisionBitmap(Bitmap bitmap, String question) {
+        String apiKey = prefs.getString("api_key", "").trim();
+        if (apiKey.isEmpty()) {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            visionBusy.set(false);
+            setEq(EqualizerView.WARN);
+            setStatus(t("need_key"));
+            addBubble(t("need_key"), false);
+            restartListening(800);
+            return;
+        }
+        setEq(EqualizerView.THINKING);
+        setStatus(t("vision_looking"));
+        new Thread(() -> {
+            String answer;
+            boolean ok = true;
+            try {
+                Bitmap scaled = VisionHelper.scaleDown(bitmap, 1600);
+                byte[] jpeg = VisionHelper.toJpeg(scaled, 85);
+                DiagLog.log("vision", "분석 시작 bytes=" + jpeg.length
+                        + " size=" + scaled.getWidth() + "x" + scaled.getHeight()
+                        + " question=" + question);
+                answer = GeminiClient.analyzeImage(apiKey, jpeg, question,
+                        Lang.englishNameFor(langTag()));
+                if (answer == null || answer.trim().isEmpty()) {
+                    answer = "사진을 보고도 답을 만들지 못했어요. 다시 찍어주세요.";
+                    ok = false;
+                }
+                if (scaled != bitmap && !scaled.isRecycled()) scaled.recycle();
+            } catch (Exception e) {
+                ok = false;
+                answer = e.getMessage() == null
+                        ? "사진 분석에 실패했어요. 인터넷과 API 키를 확인해 주세요."
+                        : e.getMessage();
+                DiagLog.log("vision", "분석 실패: " + answer);
+            } finally {
+                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            }
+            visionBusy.set(false);
+            final String finalAnswer = answer;
+            final boolean finalOk = ok;
+            ui.post(() -> {
+                setStatus(finalAnswer);
+                setEq(finalOk ? EqualizerView.IDLE : EqualizerView.ERROR);
+            });
+            appendLog((finalOk ? "👀 " : "❌ ") + finalAnswer);
+            addBubble(finalAnswer, false);
+            speak(finalAnswer);
+            restartListening(800);
+        }).start();
+    }
+
+    private void editVisionBitmap(Bitmap bitmap) {
+        setEq(EqualizerView.THINKING);
+        setStatus(t("vision_editing"));
+        new Thread(() -> {
+            Bitmap edited = null;
+            try {
+                edited = VisionHelper.applyWarmFilter(bitmap);
+                String name = "KaiVoice_" + new SimpleDateFormat(
+                        "yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg";
+                Uri savedUri = VisionHelper.saveToGallery(this, edited, name);
+                File shareFile = VisionHelper.writeShareFile(this, edited, name);
+                Uri shareUri = Uri.parse(
+                        "content://com.kaivoice.app.apkprovider/vision/" + name);
+                DiagLog.log("vision", "감성 필터 저장 완료 saved=" + savedUri
+                        + " share=" + shareFile.getAbsolutePath());
+                visionBusy.set(false);
+                final Bitmap preview = edited;
+                edited = null; // 미리보기 다이얼로그가 소유
+                bringToFrontThen(() -> showEditedPhotoDialog(preview, shareUri));
+            } catch (Exception e) {
+                visionBusy.set(false);
+                String msg = e.getMessage() == null
+                        ? "감성 필터 편집에 실패했어요." : e.getMessage();
+                DiagLog.log("vision", "편집 실패: " + msg);
+                visionFailed(msg);
+            } finally {
+                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                if (edited != null && !edited.isRecycled()) edited.recycle();
+            }
+        }).start();
+    }
+
+    private void showEditedPhotoDialog(Bitmap preview, Uri shareUri) {
+        if (isFinishing()) {
+            if (!preview.isRecycled()) preview.recycle();
+            restartListening(600);
+            return;
+        }
+        ImageView image = new ImageView(this);
+        image.setImageBitmap(preview);
+        image.setAdjustViewBounds(true);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int pad = dp(12);
+        image.setPadding(pad, pad, pad, 0);
+        final boolean[] shareChosen = {false};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(t("vision_edit"))
+                .setMessage(t("vision_saved"))
+                .setView(image)
+                .setPositiveButton(t("vision_share"), (d, w) -> {
+                    shareChosen[0] = true;
+                    shareEditedPhoto(shareUri);
+                })
+                .setNegativeButton(t("vision_close"), null)
+                .setOnDismissListener(d -> {
+                    if (!preview.isRecycled()) preview.recycle();
+                    if (!shareChosen[0]) restartListening(600);
+                })
+                .create();
+        dialog.show();
+        setStatus(t("vision_saved"));
+        addBubble(t("vision_saved"), false);
+        setEq(EqualizerView.IDLE);
+    }
+
+    private void shareEditedPhoto(Uri shareUri) {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/jpeg");
+            send.putExtra(Intent.EXTRA_STREAM, shareUri);
+            send.putExtra(Intent.EXTRA_TEXT, "KaiVoice 감성 필터");
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri("KaiVoice photo", shareUri));
+            // 자동 게시하지 않는다. 사용자가 공유 시트에서 인스타그램 등을
+            // 직접 고르고 최종 확인까지 해야 올라간다.
+            startActivity(Intent.createChooser(send, t("vision_share")));
+        } catch (Exception e) {
+            visionFailed("공유 화면을 열지 못했어요. 갤러리 Pictures/KaiVoice에서 올려주세요.");
+        }
+    }
+
+    private void visionFailed(String msg) {
+        visionBusy.set(false);
+        ui.post(() -> {
+            setStatus(msg);
+            setEq(EqualizerView.ERROR);
+        });
+        appendLog("❌ " + msg);
+        addBubble(msg, false);
+        restartListening(800);
+    }
+
     /**
      * 순수 스크롤 명령은 에이전트 루프 없이 한 번의 제스처만 실행한다 (6.1).
      * 루프가 같은 스크롤을 반복하거나, 지시 전에 미리 내리는 일이 없다.
@@ -3471,6 +3883,9 @@ public class MainActivity extends Activity {
     }
 
     private void runCommand(String goal, boolean bubbleShown) {
+        // 6.6: 사진/화면 비전과 감성 편집은 접근성 루프보다 먼저 처리한다.
+        // 사진 분석은 접근성이 없어도 되고, 화면 캡처만 접근성이 필요하다.
+        if (handleVisionGoal(goal, bubbleShown)) return;
         // 6.1: 순수 스크롤은 API 키 없이도 한 번만 바로 실행
         if (isPureScrollGoal(goal)) { handleScrollCommand(goal, bubbleShown); return; }
         String apiKey = prefs.getString("api_key", "").trim();

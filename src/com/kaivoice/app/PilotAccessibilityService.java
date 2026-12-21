@@ -3,6 +3,7 @@ package com.kaivoice.app;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -257,6 +258,52 @@ public class PilotAccessibilityService extends AccessibilityService {
             }
         }
         return fallback;
+    }
+
+
+    public interface ScreenshotCallback {
+        void onResult(Bitmap bitmap, String error);
+    }
+
+    /** 6.6: 현재 화면을 캡처해 비전 분석에 넘긴다 (Android 11+). */
+    public void captureScreenshot(ScreenshotCallback callback) {
+        if (Build.VERSION.SDK_INT < 30) {
+            callback.onResult(null, "화면 캡처는 안드로이드 11 이상에서 돼요.");
+            return;
+        }
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY,
+                    getMainExecutor(), new TakeScreenshotCallback() {
+                        @Override public void onSuccess(ScreenshotResult result) {
+                            android.hardware.HardwareBuffer buffer = null;
+                            try {
+                                buffer = result.getHardwareBuffer();
+                                Bitmap hardware = Bitmap.wrapHardwareBuffer(
+                                        buffer, result.getColorSpace());
+                                if (hardware == null) {
+                                    callback.onResult(null, "화면을 읽지 못했어요.");
+                                    return;
+                                }
+                                Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                                hardware.recycle();
+                                callback.onResult(copy, copy == null
+                                        ? "화면을 읽지 못했어요." : null);
+                            } catch (Exception e) {
+                                callback.onResult(null, "화면 캡처에 실패했어요.");
+                            } finally {
+                                if (buffer != null) buffer.close();
+                            }
+                        }
+
+                        @Override public void onFailure(int errorCode) {
+                            DiagLog.log("vision", "화면 캡처 실패 code=" + errorCode);
+                            callback.onResult(null,
+                                    "화면 캡처가 막혔어요. 사진 골라서 물어보기를 써주세요.");
+                        }
+                    });
+        } catch (Exception e) {
+            callback.onResult(null, "화면 캡처에 실패했어요.");
+        }
     }
 
     public boolean pressBack() { return performGlobalAction(GLOBAL_ACTION_BACK); }
