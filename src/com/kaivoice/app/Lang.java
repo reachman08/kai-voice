@@ -622,6 +622,33 @@ public class Lang {
         put("my","popup_on","🟢 နားထောင်ခြင်း စတင်ပါပြီ။ ပြောပါ။ ထပ်နှိပ်လျှင် ရပ်ပါမယ်။");
         put("my","popup_off","🔴 နားထောင်ခြင်း ရပ်လိုက်ပါပြီ။ ထပ်နှိပ်လျှင် အစိမ်းရောင်ဖြင့် ပြန်စပါမယ်။");
         put("my","lang_fixed","ရွေးထားသော ဘာသာဖြင့်သာ နားထောင်နေပါတယ် - %s");
+        // 진단 기록 + 배터리 최적화 (5.4)
+        put("ko","diag_title","🩺 진단 기록 · 배터리 절전 대응 (5.4)");
+        put("ko","diag_desc","작동이 안 될 때 어디서 막혔는지 시간순으로 기록해요. 아래 버튼으로 복사해서 Kai에게 보내주시면 기록을 보고 고칠 수 있어요. API 키 전체는 기록되지 않아요.");
+        put("ko","diag_copy","📋 진단 기록 복사하기");
+        put("ko","diag_share","📤 진단 기록 공유하기");
+        put("ko","diag_clear","🗑 진단 기록 지우기");
+        put("ko","diag_copied","진단 기록을 복사했어요. 채팅에 붙여넣어 주세요.");
+        put("ko","diag_cleared","진단 기록을 지웠어요.");
+        put("ko","diag_empty","아직 기록이 없어요. 듣기를 시작하면 기록이 쌓여요.");
+        put("ko","battery_on","✅ 배터리 최적화 제외: 켜져 있어요 (절전으로 죽지 않아요)");
+        put("ko","battery_off","⚠️ 배터리 최적화 제외: 꺼져 있어요 (삼성 절전이 앱을 죽일 수 있어요)");
+        put("ko","battery_btn","🔋 배터리 최적화 제외하기");
+        put("ko","battery_desc","삼성폰은 절전 정책으로 배경 앱을 죽여서, 다른 앱에서 듣기가 끊길 수 있어요. 위 버튼에서 허용해 주세요. 그래도 끊기면 설정 > 배터리 > 백그라운드 사용 제한에서 KaiVoice를 '제한 없음'으로 해주세요.");
+        put("ko","a11y_not_bound","⚠️ 접근성은 켜져 있는데 서비스가 아직 안 붙었어요. 접근성 설정에서 KaiVoice를 껐다가 다시 켜주세요.");
+        put("en","diag_title","🩺 Diagnostics · Battery saver (5.4)");
+        put("en","diag_desc","Records where things get stuck, in time order. Copy it and send it to Kai to get fixes based on the log. Your full API key is never recorded.");
+        put("en","diag_copy","📋 Copy diagnostic log");
+        put("en","diag_share","📤 Share diagnostic log");
+        put("en","diag_clear","🗑 Clear diagnostic log");
+        put("en","diag_copied","Diagnostic log copied. Paste it in chat.");
+        put("en","diag_cleared","Diagnostic log cleared.");
+        put("en","diag_empty","No log yet. It fills up once listening starts.");
+        put("en","battery_on","✅ Battery optimization exemption: ON");
+        put("en","battery_off","⚠️ Battery optimization exemption: OFF (battery saver may kill the app)");
+        put("en","battery_btn","🔋 Exempt from battery optimization");
+        put("en","battery_desc","Samsung battery saver can kill background listening. Allow the exemption above; if it still stops, set KaiVoice to 'Unrestricted' in Settings > Battery > Background usage limits.");
+        put("en","a11y_not_bound","⚠️ Accessibility is on but the service is not bound yet. Turn KaiVoice off and on again in accessibility settings.");
 
     }
 
@@ -654,8 +681,9 @@ public class Lang {
         String[] no = {"아니오","아니","취소","하지마","no","nope","いいえ","やめて","否","不","不要","no","non",
             "nein","нет","नहीं","لا","không","tidak","ไม่","မဟုတ်ဘူး","hindi","hayır","no","nee","nie",
             "ні","না","نہیں","نه","tidak"};
-        for (String w : yes) if (t.equals(w) || t.startsWith(w)) return Boolean.TRUE;
+        // 아니오를 먼저 본다: "실행하지마"가 "실행"으로 시작해 예로 읽히면 안 된다 (5.4)
         for (String w : no) if (t.equals(w) || t.startsWith(w)) return Boolean.FALSE;
+        for (String w : yes) if (t.equals(w) || t.startsWith(w)) return Boolean.TRUE;
         return null;
     }
 }

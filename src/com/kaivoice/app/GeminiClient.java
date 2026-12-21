@@ -63,8 +63,23 @@ public class GeminiClient {
             throws Exception {
         String prompt = "목표: " + goal + "\n지금까지 한 동작: " + history
                 + "\n현재 화면:\n" + screen + "\n다음 동작을 JSON 하나로 답해.";
-        String text = generateText(apiKey, systemPrompt(langEnglishName), prompt, 600, true);
-        return parseAction(text);
+        // 일시적 오류(한도/서버/네트워크)면 한 번만 다시 시도해 명령이 통째로
+        // 실패하지 않게 한다 (5.4). 키 오류는 재시도해도 소용없어 바로 던진다.
+        Exception last = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                String text = generateText(apiKey, systemPrompt(langEnglishName),
+                        prompt, 600, true);
+                return parseAction(text);
+            } catch (Exception e) {
+                last = e;
+                String m = e.getMessage() == null ? "" : e.getMessage();
+                if (m.contains("API 키가 맞지")) throw e;
+                DiagLog.log("gemini", "nextAction 실패 " + (attempt + 1) + "회: " + m);
+                if (attempt == 0) Thread.sleep(1500);
+            }
+        }
+        throw last;
     }
 
     public static String correctCommand(String apiKey, List<String> candidates,
@@ -185,31 +200,49 @@ public class GeminiClient {
             os.write(body.toString().getBytes(StandardCharsets.UTF_8));
         }
 
-        int code = conn.getResponseCode();
-        BufferedReader reader = new BufferedReader(new InputStreamReader(
-                code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
-                StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = reader.readLine()) != null) sb.append(line);
-        reader.close();
-
-        if (code < 200 || code >= 300) {
-            throw new Exception(friendlyError(code, sb.toString()));
+        try {
+            int code = conn.getResponseCode();
+            java.io.InputStream stream = code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder sb = new StringBuilder();
+            if (stream != null) {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        stream, StandardCharsets.UTF_8));
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line);
+                reader.close();
+            }
+            if (code < 200 || code >= 300) {
+                DiagLog.log("gemini", "HTTP " + code);
+                throw new Exception(friendlyError(code, sb.toString()));
+            }
+            JSONObject out = new JSONObject(sb.toString());
+            JSONArray candidates = out.optJSONArray("candidates");
+            if (candidates == null || candidates.length() == 0) {
+                // 안전 필터 등으로 답이 비어 있는 경우: 알 수 없는 예외 대신
+                // 쉬운 말로 알려준다 (5.4)
+                DiagLog.log("gemini", "빈 응답: "
+                        + sb.toString().substring(0, Math.min(200, sb.length())));
+                throw new Exception("AI가 답을 주지 않았어요. 다시 말씀해 주세요.");
+            }
+            JSONObject content = candidates.getJSONObject(0).optJSONObject("content");
+            JSONArray parts = content == null ? null : content.optJSONArray("parts");
+            if (parts == null) {
+                throw new Exception("AI 답을 읽지 못했어요. 다시 말씀해 주세요.");
+            }
+            StringBuilder text = new StringBuilder();
+            for (int i = 0; i < parts.length(); i++) {
+                text.append(parts.getJSONObject(i).optString("text"));
+            }
+            return text.toString();
+        } finally {
+            conn.disconnect();
         }
-
-        JSONObject out = new JSONObject(sb.toString());
-        JSONArray parts = out.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts");
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < parts.length(); i++) {
-            text.append(parts.getJSONObject(i).optString("text"));
-        }
-        return text.toString();
     }
 
     /** AI 답에 설명이 섞여도 JSON 부분만 뽑아낸다 */
     static JSONObject parseAction(String text) {
+        if (text == null) text = "";
         int start = text.indexOf('{');
         int end = text.lastIndexOf('}');
         if (start >= 0 && end > start) {

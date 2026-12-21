@@ -3,6 +3,9 @@ package com.kaivoice.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -18,6 +21,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -159,6 +163,12 @@ public class MainActivity extends Activity {
     private final Runnable unmuteRunnable = this::unmuteRecognizerBeep;
     private final Runnable unmuteMusicRunnable = this::unmuteMusicOnly;
     private volatile long lastMediaOnlyBubbleAt = 0;
+    // 5.4: 진단 기록 표시, 인식기 바쁨 연속 횟수(무한 재시작 방지), 확인 듣기 시도 횟수
+    private TextView diagView, batteryStatusView;
+    private volatile int busyFails = 0;
+    private volatile int confirmListenAttempts = 0;
+    private android.media.AudioFocusRequest audioFocusRequest;
+    private static boolean crashLoggerInstalled = false;
 
     private String langTag() { return prefs.getString("language", "auto"); }
     private String t(String key) { return Lang.s(langTag(), key); }
@@ -258,7 +268,16 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("v51_defaults", true).apply();
         }
         instance = this;
+        DiagLog.init(this);
+        installCrashLogger();
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        restoreMutedStreams();   // 지난 실행이 음소거 상태로 죽었으면 소리를 되돌린다 (5.4)
+        DiagLog.log("app", "onCreate " + DiagLog.deviceInfo(this)
+                + " lang=" + langTag() + " halted=" + listeningHalted()
+                + " a11yInstance=" + (PilotAccessibilityService.instance != null)
+                + " a11yEnabled=" + accessibilityEnabledInSettings()
+                + " overlay=" + BubbleService.canShow(this)
+                + " key=" + maskedKey(prefs.getString("api_key", "")));
         ui.postDelayed(mediaPoll, 1000);
         buildUi();
         if (listeningHalted()) {
@@ -268,7 +287,7 @@ public class MainActivity extends Activity {
             setEq(EqualizerView.OFF);
         }
         if (ttsEnabled()) initTts();   // 음성 대답을 켠 경우에만 TTS 준비
-        if (screenOffListen()) KeepAliveService.start(this);
+        // 듣기가 켜질 때만 포그라운드 서비스를 시작한다 (5.4: 멈춤 상태 알림/웨이크락 방지)
         checkForUpdate(false);   // GitHub 자동 업데이트 확인 (저장소 입력 시)
         if (!prefs.getBoolean("onboarded", false)) showOnboarding();
     }
@@ -277,11 +296,15 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         foreground.set(true);
+        DiagLog.log("app", "onResume halted=" + listeningHalted()
+                + " voiceMode=" + voiceMode.get() + " running=" + running.get());
         instance = this;
         // 앱을 열면 팝업 복원. 단, 멈춰 둔 상태에서는 ✕로 닫은 팝업을 되살리지 않음 (5.1)
         if (!listeningHalted()) prefs.edit().putBoolean("circle_dismissed", false).apply();
         refreshA11yStatus();
-        refreshKeyStatus();   // 5.2: 저장된 키 상태를 항상 분명히 표시
+        refreshKeyStatus();
+        refreshDiagView();
+        refreshBatteryStatus();   // 5.2: 저장된 키 상태를 항상 분명히 표시
         BubbleService.hideCircle(this);   // 앱 화면에서는 팝업을 숨김 (다른 앱 위에서만 표시)
         // 5.1: 멈춰 둔 상태에서는 앱을 다시 열어도 자동으로 듣지 않는다.
         // 팝업을 눌러서 연 경우(listen=true)만 사용자가 시작을 누른 것으로 본다.
@@ -311,6 +334,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         foreground.set(false);
+        DiagLog.log("app", "onPause voiceMode=" + voiceMode.get()
+                + " halted=" + listeningHalted()
+                + " bgListen=" + backgroundListenAllowed());
         // 다른 앱 위에 작은 팝업 표시 (권한이 있을 때만, ✕로 닫았으면 표시 안 함)
         if (floatingCircle() && !prefs.getBoolean("circle_dismissed", false)) {
             BubbleService.showCircle(this);
@@ -332,6 +358,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        DiagLog.log("app", "onDestroy");
         ui.removeCallbacks(mediaPoll);
         gateStop.set(true);
         voiceMode.set(false);
@@ -690,7 +717,8 @@ public class MainActivity extends Activity {
             if (checked) {
                 if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(
                         new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
-                KeepAliveService.start(this);
+                // 5.4: 포그라운드 서비스는 실제로 듣는 동안에만 띄운다
+                if (voiceMode.get() && !listeningHalted()) startKeepAliveSafely();
                 // 5.1: 이 스위치만으로는 듣기를 시작하지 않는다 (시작 버튼을 눌러야 시작)
                 toast("화면 꺼짐 청취를 켰어요. 듣기는 시작 버튼을 눌러 주세요.");
                 addBubble("🌙 화면이 꺼져도 듣기를 유지해요. 배터리를 더 쓸 수 있어요.", false);
@@ -845,12 +873,192 @@ public class MainActivity extends Activity {
         addGuardSwitch(v48Card, "asr_correct", "asr_correct_desc", "asr_correct", true, null);
         root.addView(v48Card);
 
+        // 5.4 카드: 진단 기록 + 삼성 절전 대응 (배터리 최적화 제외)
+        LinearLayout diagCard = card();
+        diagCard.addView(label(t("diag_title"), 15, TEXT, true));
+        TextView diagDesc = label(t("diag_desc"), 13, SUB, false);
+        diagDesc.setPadding(0, dp(6), 0, 0);
+        diagCard.addView(diagDesc);
+        batteryStatusView = label("", 14, TEXT, true);
+        batteryStatusView.setPadding(0, dp(12), 0, 0);
+        diagCard.addView(batteryStatusView);
+        Button batteryBtn = primaryButton(t("battery_btn"), BLUE);
+        batteryBtn.setOnClickListener(v -> requestBatteryExemption());
+        diagCard.addView(batteryBtn);
+        TextView batteryDesc = label(t("battery_desc"), 13, SUB, false);
+        batteryDesc.setPadding(0, dp(4), 0, 0);
+        diagCard.addView(batteryDesc);
+        diagView = label("", 12, SUB, false);
+        diagView.setPadding(dp(12), dp(10), dp(12), dp(10));
+        diagView.setBackground(rounded(Color.parseColor("#F8FAFC"), 12));
+        LinearLayout.LayoutParams dvlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dvlp.setMargins(0, dp(12), 0, 0);
+        diagView.setLayoutParams(dvlp);
+        diagCard.addView(diagView);
+        Button diagCopy = primaryButton(t("diag_copy"), NAVY);
+        diagCopy.setOnClickListener(v -> copyDiagLog());
+        diagCard.addView(diagCopy);
+        Button diagShare = primaryButton(t("diag_share"), GREEN);
+        diagShare.setOnClickListener(v -> shareDiagLog());
+        diagCard.addView(diagShare);
+        Button diagClear = primaryButton(t("diag_clear"), SUB);
+        diagClear.setOnClickListener(v -> {
+            DiagLog.clear();
+            DiagLog.log("diag", "기록 지움");
+            refreshDiagView();
+            toast(t("diag_cleared"));
+        });
+        diagCard.addView(diagClear);
+        root.addView(diagCard);
+        refreshDiagView();
+        refreshBatteryStatus();
+
         TextView footer = label(t("footer"), 12, SUB, false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(dp(24), dp(16), dp(24), dp(32));
         root.addView(footer);
 
         setContentView(scroll);
+    }
+
+    // ---------- 5.4: 진단 기록 / 배터리 / 접근성 상태 ----------
+
+    /** 죽을 때도 이유가 기록에 남게 (원래 핸들러로 넘겨 동작은 그대로) */
+    private void installCrashLogger() {
+        if (crashLoggerInstalled) return;
+        crashLoggerInstalled = true;
+        Thread.UncaughtExceptionHandler prev =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override public void uncaughtException(Thread th, Throwable e) {
+                try {
+                    DiagLog.log("crash", th.getName() + ": " + e);
+                    StackTraceElement[] st = e.getStackTrace();
+                    for (int i = 0; i < Math.min(6, st.length); i++) {
+                        DiagLog.log("crash", "  at " + st[i]);
+                    }
+                } catch (Exception ignored) { }
+                if (prev != null) prev.uncaughtException(th, e);
+            }
+        });
+    }
+
+    /** 접근성이 설정에서 켜져 있는지 (서비스 인스턴스와 별개로 확인, 5.4) */
+    private boolean accessibilityEnabledInSettings() {
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null) return false;
+            String mine = getPackageName() + "/"
+                    + PilotAccessibilityService.class.getName();
+            String mineShort = getPackageName() + "/.PilotAccessibilityService";
+            for (String part : enabled.split(":")) {
+                if (part.equalsIgnoreCase(mine) || part.equalsIgnoreCase(mineShort)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private boolean batteryExempt() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void refreshBatteryStatus() {
+        if (batteryStatusView == null) return;
+        boolean exempt = batteryExempt();
+        ui.post(() -> {
+            if (batteryStatusView == null) return;
+            batteryStatusView.setText(exempt ? t("battery_on") : t("battery_off"));
+            batteryStatusView.setTextColor(exempt ? GREEN : RED);
+        });
+    }
+
+    /** 삼성 절전 정책 대응: 배터리 최적화 제외 요청, 안 되면 설정 목록으로 */
+    private void requestBatteryExemption() {
+        DiagLog.log("battery", "최적화 제외 요청 exempt=" + batteryExempt());
+        if (batteryExempt()) {
+            toast(t("battery_on"));
+            return;
+        }
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(
+                        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception ignored) {
+                toast(t("battery_desc"));
+            }
+        }
+    }
+
+    /** 복사/공유용 진단 전문: 기기 정보 + 현재 상태 + 기록 (키는 마스킹만) */
+    private String diagReport() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(DiagLog.deviceInfo(this)).append('\n');
+        sb.append("lang=").append(langTag())
+                .append(" effective=").append(Lang.effectiveTag(langTag()))
+                .append(" halted=").append(listeningHalted())
+                .append(" voiceMode=").append(voiceMode.get())
+                .append(" running=").append(running.get()).append('\n');
+        sb.append("mic=").append(checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED)
+                .append(" overlay=").append(BubbleService.canShow(this))
+                .append(" a11yInstance=")
+                .append(PilotAccessibilityService.instance != null)
+                .append(" a11yEnabled=").append(accessibilityEnabledInSettings())
+                .append(" batteryExempt=").append(batteryExempt())
+                .append(" key=").append(maskedKey(prefs.getString("api_key", "")))
+                .append(" keySavedAt=").append(keySavedTimeText())
+                .append('\n');
+        sb.append("----\n");
+        String tail = DiagLog.tail(200);
+        sb.append(tail.isEmpty() ? "(기록 없음)" : tail);
+        return sb.toString();
+    }
+
+    private void refreshDiagView() {
+        if (diagView == null) return;
+        String tail = DiagLog.tail(30);
+        final String text = tail.isEmpty() ? t("diag_empty") : tail;
+        ui.post(() -> { if (diagView != null) diagView.setText(text); });
+    }
+
+    private void copyDiagLog() {
+        try {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("KaiVoice diag", diagReport()));
+                toast(t("diag_copied"));
+                DiagLog.log("diag", "기록 복사함");
+            }
+        } catch (Exception e) {
+            toast(t("diag_empty"));
+        }
+    }
+
+    private void shareDiagLog() {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_SUBJECT, "KaiVoice 진단 기록");
+            i.putExtra(Intent.EXTRA_TEXT, diagReport());
+            startActivity(Intent.createChooser(i, t("diag_share")));
+            DiagLog.log("diag", "기록 공유함");
+        } catch (Exception e) {
+            copyDiagLog();
+        }
     }
 
     private void refreshLangView() {
@@ -1030,6 +1238,7 @@ public class MainActivity extends Activity {
             setStatus(t("key_saved_ok"));
             appendLog(msg);
         } else {
+            DiagLog.log("key", "저장 확인 실패 masked=" + maskedKey(key));
             toast(t("key_save_fail"));
             addBubble(t("key_save_fail"), false);
             setStatus(t("key_save_fail"));
@@ -1324,7 +1533,9 @@ public class MainActivity extends Activity {
         }
         if (a11yStatusView == null) return;
         boolean on = PilotAccessibilityService.instance != null;
-        a11yStatusView.setText(on ? t("a11y_on") : t("a11y_off"));
+        boolean enabled = accessibilityEnabledInSettings();
+        a11yStatusView.setText(on ? t("a11y_on")
+                : enabled ? t("a11y_not_bound") : t("a11y_off"));
         a11yStatusView.setTextColor(on ? GREEN : RED);
     }
 
@@ -1359,8 +1570,45 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void requestTtsAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (audioFocusRequest == null) {
+                    audioFocusRequest = new android.media.AudioFocusRequest.Builder(
+                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build())
+                            .setOnAudioFocusChangeListener(change ->
+                                    DiagLog.log("audio", "focus change " + change))
+                            .build();
+                }
+                audioManager.requestAudioFocus(audioFocusRequest);
+            } else {
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (Exception e) {
+            DiagLog.log("audio", "focus 요청 실패: " + e.getMessage());
+        }
+    }
+
+    private void abandonTtsAudioFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            } else {
+                audioManager.abandonAudioFocus(null);
+            }
+        } catch (Exception ignored) { }
+    }
+
     private void ttsFinished() {
         ttsSpeaking.set(false);
+        abandonTtsAudioFocus();
         setEq(EqualizerView.IDLE);
         lastOwnSoundAt = System.currentTimeMillis();
         // 에코가 사라질 시간을 준 뒤 다시 듣기
@@ -1383,6 +1631,7 @@ public class MainActivity extends Activity {
         if (tts == null) { initTts(); return; }
         if (ttsReady && text != null && !text.isEmpty()) {
             stopListeningOnly();
+            requestTtsAudioFocus();
             setEq(EqualizerView.SPEAKING);
             ttsSpeaking.set(true);
             lastOwnSoundAt = System.currentTimeMillis();
@@ -1410,6 +1659,30 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) { }
         }
+        persistMutedStreams();
+    }
+
+    /** 우리가 음소거한 스트림을 저장해, 앱이 죽어도 다음 실행에서 되돌릴 수 있게 (5.4) */
+    private void persistMutedStreams() {
+        StringBuilder sb = new StringBuilder();
+        for (int stream : mutedByUs) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(stream);
+        }
+        prefs.edit().putString("muted_streams", sb.toString()).apply();
+    }
+
+    private void restoreMutedStreams() {
+        String saved = prefs.getString("muted_streams", "");
+        if (saved == null || saved.isEmpty() || audioManager == null) return;
+        for (String part : saved.split(",")) {
+            try {
+                int stream = Integer.parseInt(part.trim());
+                audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0);
+            } catch (Exception ignored) { }
+        }
+        prefs.edit().remove("muted_streams").apply();
+        DiagLog.log("audio", "지난 실행의 음소거 복원: " + saved);
     }
 
     private void muteRecognizerBeep(long restoreAfterMs) {
@@ -1433,6 +1706,7 @@ public class MainActivity extends Activity {
     /** 시작 삐 소리가 지난 뒤 미디어 소리만 되돌린다 (시스템은 세션 동안 유지) */
     private void unmuteMusicOnly() {
         if (audioManager != null && mutedByUs.remove(AudioManager.STREAM_MUSIC)) {
+            persistMutedStreams();
             try {
                 audioManager.adjustStreamVolume(
                         AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
@@ -1450,6 +1724,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
         }
         mutedByUs.clear();
+        if (prefs != null) prefs.edit().remove("muted_streams").apply();
     }
 
     /**
@@ -1470,6 +1745,26 @@ public class MainActivity extends Activity {
         restartListening(delays[Math.min(silentFails - 1, delays.length - 1)]);
     }
 
+    /**
+     * 팝업을 탭해 켠 경우 (5.4): 앱이 이미 살아 있으면 화면을 앞으로
+     * 끌어오지 않고 그 자리에서 듣기를 시작한다. 예전에는 탭할 때마다
+     * KaiVoice 화면이 튀어나와 쓰던 앱이 가려졌다.
+     * @return 직접 시작했으면 true, 앱을 열어야 하면 false
+     */
+    public static boolean startFromPopup() {
+        MainActivity a = instance;
+        if (a == null) return false;
+        a.ui.post(() -> {
+            if (a.running.get() || a.confirmLatch != null) {
+                a.pendingExplicitStart = true;
+                a.setListeningHalted(false);
+            } else {
+                a.startVoiceModeExplicit();
+            }
+        });
+        return true;
+    }
+
     /** 팝업을 탭해 끈 경우: 듣기 중지 + 실행 중단 (소리 없이, 팝업은 빨갛게 남음) */
     public static void stopFromPopup() {
         MainActivity a = instance;
@@ -1485,6 +1780,7 @@ public class MainActivity extends Activity {
         KeepAliveService.stop(this);
         stopVoiceMode();
         setStatus(t("popup_off"));
+        DiagLog.log("voice", "팝업 탭으로 끔");
         appendLog("⏹ " + t("popup_off"));
     }
 
@@ -1515,7 +1811,17 @@ public class MainActivity extends Activity {
             setEq(EqualizerView.OFF);
             return;
         }
+        if (voiceMode.get()) {
+            // 이미 켜져 있으면 상태/백오프를 초기화하지 않고, 듣고 있지 않을 때만 재개 (5.4)
+            if (!listening.get() && !running.get() && confirmLatch == null) {
+                restartListening(300);
+            }
+            return;
+        }
         pendingExplicitStart = false;
+        busyFails = 0;
+        DiagLog.log("voice", "듣기 시작 lang=" + Lang.effectiveTag(langTag())
+                + " explicit=" + Lang.isExplicit(langTag()));
         voiceMode.set(true);
         setVoiceModeOnPref(true);
         stopRequested.set(false);
@@ -1535,6 +1841,8 @@ public class MainActivity extends Activity {
         setVoiceModeOnPref(false);
         pendingExplicitStart = false;
         voiceMode.set(false);
+        DiagLog.log("voice", "듣기 멈춤 (고정)");
+        KeepAliveService.stop(this);   // 멈췄는데 알림/웨이크락이 남지 않게 (5.4)
         restartToken++;   // 예약된 자동 재청취 취소
         mediaPaused.set(false);
         voiceGatePassed.set(false);
@@ -1634,6 +1942,7 @@ public class MainActivity extends Activity {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle p) {
+                    busyFails = 0;
                     showListening();
                     // 시작 삐 소리가 지나간 뒤 미디어 소리만 복원.
                     // 시스템/알림은 종료 삐 소리까지 막기 위해 세션 동안 음소거 유지 (5.3)
@@ -1650,6 +1959,8 @@ public class MainActivity extends Activity {
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제
                 }
                 @Override public void onError(int error) {
+                    DiagLog.log("asr", "onError " + error
+                            + " confirm=" + (confirmLatch != null));
                     listening.set(false);
                     setEq(EqualizerView.IDLE);
                     muteRecognizerBeep(900);   // 오류 삐 소리 억제
@@ -1681,15 +1992,27 @@ public class MainActivity extends Activity {
                     }
                     if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
                             || error == SpeechRecognizer.ERROR_CLIENT) {
-                        // 인식기가 바쁘면 새로 만들어 다시 듣는다. 예전에는 이 오류가
-                        // 무음으로 세어져 띡띡 소리만 나고 명령이 실행되지 않았다 (5.3).
+                        // 인식기가 바쁘면 새로 만들어 다시 듣되, 무한 반복은 막는다 (5.4).
+                        // 배경 제한 등으로 계속 실패하면 간격을 늘리고 결국 멈추며
+                        // 이유를 말풍선으로 보여준다 (띡띡 소리 무한 반복 방지).
+                        busyFails++;
+                        DiagLog.log("asr", "오류 " + error + " (busy/client) 연속 "
+                                + busyFails + "회 fg=" + foreground.get());
                         appendLog("⚠️ " + t("recog_busy"));
                         setStatus(t("recog_busy"));
                         ui.post(() -> {
                             if (recognizer != null) recognizer.destroy();
                             recognizer = null;
                         });
-                        restartListening(900);
+                        if (busyFails >= 5) {
+                            busyFails = 0;
+                            addBubble(t("recog_busy") + "\n" + t("popup_off"), false);
+                            stopVoiceMode();
+                            return;
+                        }
+                        long[] busyDelays = {900, 2000, 4000, 8000};
+                        restartListening(busyDelays[
+                                Math.min(busyFails - 1, busyDelays.length - 1)]);
                         return;
                     }
                     if (error == SpeechRecognizer.ERROR_NETWORK
@@ -1708,6 +2031,7 @@ public class MainActivity extends Activity {
                     onSilentFail();
                 }
                 @Override public void onResults(Bundle results) {
+                    busyFails = 0;
                     listening.set(false);
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제 (5.3)
                     setEq(EqualizerView.IDLE);
@@ -1783,6 +2107,8 @@ public class MainActivity extends Activity {
                 Lang.biasingStringsFor(langTag(),
                         Lang.isExplicit(langTag()) ? null : detectedLangTag));
         listening.set(true);
+        DiagLog.log("asr", "listenOnce lang=" + Lang.effectiveTag(langTag())
+                + " fg=" + foreground.get() + " confirm=" + confirming);
         showListening();
         muteRecognizerBeep(2500);   // 시작 삐 소리 억제 (준비되면 미디어만 복원)
         muteSystemDuringListening();   // 종료/오류 삐 소리까지 세션 내내 억제 (5.3)
@@ -2059,6 +2385,7 @@ public class MainActivity extends Activity {
         setStatus("❓ " + question);
         speak(question);
         confirmAnswer = null;
+        confirmListenAttempts = 0;
         CountDownLatch latch = new CountDownLatch(1);
         confirmLatch = latch;
         ui.post(() -> confirmDialog = new AlertDialog.Builder(this)
@@ -2069,13 +2396,14 @@ public class MainActivity extends Activity {
                 .setOnCancelListener(d -> answerConfirm(false))
                 .show());
         ui.postDelayed(() -> {
-            if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce();
+            if (confirmLatch == latch && !ttsSpeaking.get() && !listening.get()) listenOnce();
         }, ttsEnabled() ? 3000 : 600);
         new Thread(() -> {
             boolean answered = false;
             try { answered = latch.await(15, TimeUnit.SECONDS); }
             catch (InterruptedException ignored) { }
-            confirmLatch = null;
+            // 새 확인이 시작됐으면 그쪽 상태를 건드리지 않는다 (5.4)
+            if (confirmLatch == latch) confirmLatch = null;
             stopListeningOnly();
             ui.post(() -> { if (confirmDialog != null) confirmDialog.dismiss(); });
             if (answered && Boolean.TRUE.equals(confirmAnswer)) {
@@ -2088,6 +2416,12 @@ public class MainActivity extends Activity {
     }
 
     private void restartListeningForConfirm() {
+        // 확인 듣기도 무한 반복하지 않는다: 최대 6번까지만 다시 듣는다 (5.4).
+        // 그 뒤에는 다이얼로그 버튼/시간 초과로 정리된다.
+        if (++confirmListenAttempts > 6) {
+            DiagLog.log("confirm", "확인 듣기 시도 초과, 버튼 대기");
+            return;
+        }
         ui.postDelayed(() -> {
             if (confirmLatch != null && !listening.get()) listenOnce();
         }, 1500);
@@ -2197,8 +2531,11 @@ public class MainActivity extends Activity {
         }
         if (PilotAccessibilityService.instance == null) {
             lastCommandNorm = "";
-            setStatus(t("need_a11y"));
-            addBubble(t("need_a11y") + "\n" + t("popup_off"), false);
+            boolean enabled = accessibilityEnabledInSettings();
+            DiagLog.log("run", "접근성 인스턴스 없음 enabledInSettings=" + enabled);
+            String msg = enabled ? t("a11y_not_bound") : t("need_a11y");
+            setStatus(msg);
+            addBubble(msg + "\n" + t("popup_off"), false);
             refreshA11yStatus();
             stopVoiceMode();
             return;
@@ -2365,6 +2702,7 @@ public class MainActivity extends Activity {
     /** 위험 동작 확인: 음성으로 묻고 예/아니오를 듣는다. 다이얼로그 버튼도 보조로 표시. */
     private boolean confirmRiskyByVoice(String reason) throws InterruptedException {
         confirmAnswer = null;
+        confirmListenAttempts = 0;
         CountDownLatch latch = new CountDownLatch(1);
         confirmLatch = latch;
         String question = t("confirm_msg") + (reason.isEmpty() ? "" : " " + reason);
@@ -2378,10 +2716,13 @@ public class MainActivity extends Activity {
                 .setNegativeButton(t("no"), (d, w) -> answerConfirm(false))
                 .setOnCancelListener(d -> answerConfirm(false))
                 .show());
-        ui.postDelayed(() -> { if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce(); }, ttsEnabled() ? 4000 : 600);
+        ui.postDelayed(() -> { if (confirmLatch == latch && !ttsSpeaking.get() && !listening.get()) listenOnce(); }, ttsEnabled() ? 4000 : 600);
         boolean answered = latch.await(45, TimeUnit.SECONDS);
-        confirmLatch = null;
+        if (confirmLatch == latch) confirmLatch = null;
         stopListeningOnly();
+        ui.post(() -> { if (confirmDialog != null) confirmDialog.dismiss(); });
+        DiagLog.log("confirm", "위험 동작 확인 answered=" + answered
+                + " yes=" + Boolean.TRUE.equals(confirmAnswer));
         return answered && Boolean.TRUE.equals(confirmAnswer);
     }
 
@@ -2539,6 +2880,7 @@ public class MainActivity extends Activity {
     private void setStatus(String text) { ui.post(() -> statusView.setText(text)); }
 
     private void appendLog(String line) {
+        DiagLog.log("log", line);
         ui.post(() -> {
             if (logView == null) return;
             String cur = logView.getText().toString();

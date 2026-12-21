@@ -282,6 +282,8 @@ public class BubbleService extends Service {
                                     eqState = EqualizerView.OFF;
                                     eqLevel = 0f;
                                     if (circleEq != null) circleEq.setState(EqualizerView.OFF);
+                                    DiagLog.init(BubbleService.this);
+                                    DiagLog.log("popup", "탭으로 듣기 끔");
                                     MainActivity.stopFromPopup();
                                     Toast.makeText(BubbleService.this,
                                             langText("popup_off"),
@@ -299,11 +301,21 @@ public class BubbleService extends Service {
                                         circleEq.setState(EqualizerView.LISTENING);
                                         circleEq.setLevel(0.35f);
                                     }
-                                    Intent open = new Intent(BubbleService.this, MainActivity.class);
-                                    open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                                    open.putExtra("listen", true);
-                                    startActivity(open);
+                                    DiagLog.init(BubbleService.this);
+                                    // 앱이 살아 있으면 화면을 끌어오지 않고 바로 듣기 (5.4)
+                                    if (!MainActivity.startFromPopup()) {
+                                        DiagLog.log("popup", "앱이 없어 화면을 열어 시작");
+                                        Intent open = new Intent(BubbleService.this, MainActivity.class);
+                                        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                                        open.putExtra("listen", true);
+                                        startActivity(open);
+                                    } else {
+                                        DiagLog.log("popup", "탭으로 듣기 시작 (직접)");
+                                        Toast.makeText(BubbleService.this,
+                                                langText("popup_on"),
+                                                Toast.LENGTH_SHORT).show();
+                                    }
                                 }
                                 return true;
                             default:

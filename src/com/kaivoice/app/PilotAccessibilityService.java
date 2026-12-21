@@ -15,14 +15,19 @@ import java.util.List;
 /** 화면을 세세하게 읽고 터치/제스처/입력/시스템 동작을 대신 실행하는 서비스 */
 public class PilotAccessibilityService extends AccessibilityService {
 
-    public static PilotAccessibilityService instance;
+    public static volatile PilotAccessibilityService instance;
     private final List<AccessibilityNodeInfo> lastNodes = new ArrayList<>();
     private static final int MAX_NODES = 150;
 
-    @Override protected void onServiceConnected() { instance = this; }
+    @Override protected void onServiceConnected() {
+        instance = this;
+        DiagLog.init(this);
+        DiagLog.log("a11y", "접근성 서비스 연결됨");
+    }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
     @Override public void onInterrupt() { }
     @Override public boolean onUnbind(android.content.Intent intent) {
+        DiagLog.log("a11y", "접근성 서비스 해제됨");
         instance = null;
         return super.onUnbind(intent);
     }
@@ -107,6 +112,10 @@ public class PilotAccessibilityService extends AccessibilityService {
     public synchronized boolean clickIndex(int idx) {
         AccessibilityNodeInfo node = nodeAt(idx);
         if (node == null) return false;
+        if (!node.refresh()) {
+            DiagLog.log("a11y", "오래된 요소라 클릭 취소 idx=" + idx);
+            return false;
+        }
         AccessibilityNodeInfo cur = node;
         while (cur != null) {
             if (cur.isClickable() && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
@@ -176,7 +185,27 @@ public class PilotAccessibilityService extends AccessibilityService {
         if (x1 != x2 || y1 != y2) path.lineTo(x2, y2);
         GestureDescription g = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, ms)).build();
-        return dispatchGesture(g, null, null);
+        // 제스처가 실제로 끝날 때까지 기다린다 (5.4). 예전에는 접수 여부만
+        // 보고 다음 단계로 넘어가, 화면이 바뀌기 전에 다음 동작을 했다.
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        final boolean[] completed = {false};
+        boolean accepted = dispatchGesture(g, new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription d) {
+                completed[0] = true;
+                latch.countDown();
+            }
+            @Override public void onCancelled(GestureDescription d) {
+                latch.countDown();
+            }
+        }, new android.os.Handler(android.os.Looper.getMainLooper()));
+        if (!accepted) return false;
+        try {
+            latch.await(ms + 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return completed[0];
     }
 
     /** 입력칸에 글자 넣기 (기존 글자 교체) */
