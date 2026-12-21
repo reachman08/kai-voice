@@ -1830,8 +1830,11 @@ public class MainActivity extends Activity {
     private boolean hasPlayInstruction(String goal) {
         if (goal == null) return false;
         if (MediaControl.parse(goal) == MediaControl.PLAY) return true;
-        return containsAnyLower(goal, "재생해", "재생해줘", "재생해 주세요",
-                "틀어줘", "틀어 주세요", "play the", "play it", "please play",
+        // 7.4: "화면 재생해 줘"처럼 띄어 말해도 명시 재생 지시다.
+        String compact = goal.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", "");
+        return containsAnyLower(compact, "재생해", "재생하", "틀어줘", "틀어봐",
+                "틀어주세요", "playthe", "playit", "pleaseplay", "playvideo",
                 "再生して", "播放");
     }
 
@@ -1860,6 +1863,17 @@ public class MainActivity extends Activity {
      */
     private void startYouTubePausedHold(String reason, long durationMs,
                                         boolean announce) {
+        // 7.4: 명시 재생 지시 목표에서는 클릭/스크롤이 자동 일시정지
+        // 유지를 걸어 재생을 막으면 안 된다. (이전 목표의 hold가 남아
+        // clickInYouTube로 재생을 눌러 멈추던 진단 로그 버그)
+        if (hasPlayInstruction(currentGoal)
+                && (reason.startsWith("click") || reason.startsWith("tap")
+                    || reason.startsWith("scroll"))) {
+            DiagLog.log("media", "일시정지 유지 시작 차단 reason=" + reason
+                    + " goal=" + currentGoal);
+            clearYouTubePausedHold("explicitPlayGoal");
+            return;
+        }
         youtubePausedHold.set(true);
         youtubeHoldStartedAt = System.currentTimeMillis();
         youtubeHoldUntil = youtubeHoldStartedAt + durationMs;
@@ -3588,6 +3602,12 @@ public class MainActivity extends Activity {
             appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + text);
             showHeardBubbleOnce(text);
         }
+        // 7.4: 스킵 버튼도 에이전트 없이 로컬로 찾아 누른다.
+        if (isSkipGoal(text)) {
+            silentFails = 0;
+            voiceGatePassed.set(false);
+            if (handleSkipGoal(text)) return;
+        }
         // 7.3: 가운데/보이는 화면 재생은 일반 미디어 재생 키나
         // 에이전트 루프로 새지 않게, 여기서 먼저 로컬 처리한다.
         if (isCenterVideoGoal(text)) {
@@ -3731,18 +3751,28 @@ public class MainActivity extends Activity {
      */
     private boolean isCenterVideoGoal(String goal) {
         if (goal == null) return false;
+        if (isQuotedMention(goal)) return false;
         String compact = goal.trim().toLowerCase(Locale.ROOT)
                 .replaceAll("[\\s\\p{Punct}]+", "");
         if (containsAnyLower(compact, "어때", "보고답", "설명해", "분석해")) {
             return false;   // 비전 질문은 기존 경로
         }
-        boolean verb = containsAnyLower(compact,
-                "열어", "재생", "틀어", "눌러", "클릭", "켜줘", "켜",
-                "open", "play", "tap");
-        if (!verb) return false;
         boolean screenOrVideo = containsAnyLower(compact,
                 "화면", "영상", "동영상", "video", "screen");
-        boolean strongCenter = screenOrVideo && containsAnyLower(compact,
+        if (!screenOrVideo) return false;
+        // 7.4: "화면 재생해 줘", "영상 재생해 줘"처럼 가운데 표현이
+        // 없어도 화면/영상 재생 지시는 로컬 처리한다. 예전에는 이
+        // 표현이 에이전트로 새서 hold에 막혀 재생이 안 됐다.
+        boolean playVerb = containsAnyLower(compact,
+                "재생해", "재생하", "틀어", "play", "再生", "播放");
+        if (playVerb && !containsAnyLower(compact, "음악", "노래", "music", "song")) {
+            return true;
+        }
+        boolean verb = containsAnyLower(compact,
+                "열어", "눌러", "클릭", "켜줘", "켜",
+                "open", "tap");
+        if (!verb) return false;
+        boolean strongCenter = containsAnyLower(compact,
                 "가운데", "중앙", "중간", "보이는", "앞에보이는",
                 "center", "middle", "infront", "onscreen");
         if (strongCenter) return true;
@@ -3751,6 +3781,94 @@ public class MainActivity extends Activity {
         return containsAnyLower(compact,
                 "지금보이는화면", "지금화면", "현재화면", "보이는화면",
                 "이화면", "이영상", "currentvideo", "thisvideo");
+    }
+
+    /** 7.4: 광고 스킵 버튼 지시인지 */
+    private boolean isSkipGoal(String goal) {
+        if (goal == null || isQuotedMention(goal)) return false;
+        String compact = goal.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", "");
+        if (compact.length() > 40) return false;
+        boolean skipWord = containsAnyLower(compact,
+                "스킵", "skip", "건너뛰", "건너뛰기", "광고넘겨", "광고건너");
+        if (!skipWord) return false;
+        return containsAnyLower(compact,
+                "눌러", "눌러줘", "해줘", "해주세요", "버튼", "skip",
+                "건너뛰어", "건너뛰줘", "넘겨줘");
+    }
+
+    /**
+     * 7.4: 스킵 버튼을 로컬로 찾아 누른다. 에이전트 루프로 가면
+     * 클릭 뒤 hold가 걸려 본 영상이 멈추는 일이 있었다. 명시 지시이므로
+     * 실행 전에 일시정지 유지를 풀고, 못 찾으면 이유를 말풍선으로 알린다.
+     */
+    private boolean handleSkipGoal(String goal) {
+        if (!isSkipGoal(goal)) return false;
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        if (svc == null) {
+            String msg = t("need_a11y");
+            setStatus(msg);
+            addBubble(msg, false);
+            DiagLog.log("media", "스킵 실패: 접근성 없음 goal=" + goal);
+            if (voiceMode.get() && !listeningHalted()) restartListening(900);
+            return true;
+        }
+        if (!running.compareAndSet(false, true)) {
+            addBubble(t("already_running"), false);
+            restartListening(1500);
+            return true;
+        }
+        currentGoal = goal;
+        stopListeningOnly();
+        saveHistory(goal);
+        showHeardBubbleOnce(goal);
+        setEq(EqualizerView.THINKING);
+        setStatus(t("running"));
+        appendLog("⏭ " + goal);
+        mediaSuppressAutoResume = true;
+        clearYouTubePausedHold("skipGoal");
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                // 스킵 버튼은 광고 시작 몇 초 뒤에 나타날 수 있어 잠깐 기다리며 찾는다.
+                long deadline = System.currentTimeMillis() + 4000;
+                while (!ok && System.currentTimeMillis() < deadline) {
+                    ok = svc.clickByTextContains(
+                            "광고 건너뛰기", "건너뛰기", "스킵", "Skip ad",
+                            "Skip", "スキップ", "跳过广告", "跳过");
+                    if (!ok) Thread.sleep(500);
+                }
+                DiagLog.log("media", "스킵 버튼 클릭 ok=" + ok + " goal=" + goal);
+                if (ok) {
+                    Thread.sleep(800);
+                    if (!otherMediaPlayingRaw()) {
+                        MediaControl.send(this, MediaControl.PLAY);
+                        Thread.sleep(700);
+                    }
+                }
+            } catch (InterruptedException ignored) {
+            } catch (Exception e) {
+                DiagLog.log("media", "스킵 예외: " + e.getMessage());
+            }
+            running.set(false);
+            String msg = t(ok ? "skip_done" : "skip_not_found");
+            final boolean finalOk = ok;
+            ui.post(() -> {
+                setStatus(msg);
+                if (!ttsEnabled()) {
+                    setEq(finalOk ? EqualizerView.IDLE : EqualizerView.WARN);
+                }
+            });
+            appendLog((ok ? "✅ " : "❌ ") + msg);
+            addBubble(msg, false);
+            finishListenMedia("skipDone");
+            speak(msg);
+            silentFails = 0;
+            if (voiceMode.get() && !listeningHalted()) {
+                restartListening(ttsEnabled() ? 1500 : 300);
+            }
+        }).start();
+        return true;
     }
 
     /**
@@ -3796,8 +3914,28 @@ public class MainActivity extends Activity {
             String failReason = null;
             boolean ok = false;
             try {
-                // 1) 유튜브 열기 (이미 떠 있으면 건너뜀)
-                if (!youtubeForeground()) {
+                // 7.4: "화면 재생해 줘"를 다른 앱에서 말했는데 유튜브를
+                // 여는 일은 없게, 유튜브/가운데 표현이 있을 때만 연다.
+                String compactGoal = goal.trim().toLowerCase(Locale.ROOT)
+                        .replaceAll("[\\s\\p{Punct}]+", "");
+                boolean wantsYouTube = isYouTubeGoal(goal)
+                        || containsAnyLower(compactGoal, "가운데", "중앙", "중간",
+                                "보이는", "center", "middle");
+                if (!youtubeForeground() && play && !wantsYouTube) {
+                    // 지금 앱의 화면/영상을 그대로 재생한다.
+                    MediaControl.send(this, MediaControl.PLAY);
+                    long deadline = System.currentTimeMillis() + 3000;
+                    boolean playing = otherMediaPlayingRaw();
+                    while (!playing && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(350);
+                        playing = otherMediaPlayingRaw();
+                    }
+                    DiagLog.log("media", "화면 재생 로컬 키 playing=" + playing
+                            + " goal=" + goal);
+                    ok = playing;
+                    if (!ok) failReason = t("center_video_fail_play");
+                } else if (!youtubeForeground()) {
+                    // 1) 유튜브 열기 (이미 떠 있으면 건너뜀)
                     boolean launched = openApp("유튜브");
                     DiagLog.log("media", "복합 지시: 유튜브 열기 launched="
                             + launched);
@@ -3812,7 +3950,7 @@ public class MainActivity extends Activity {
                         Thread.sleep(1500);   // 화면/썸네일 로딩 대기
                     }
                 }
-                if (failReason == null) {
+                if (failReason == null && !ok) {
                     if (!play) {
                         startYouTubePausedHold("centerVideoOpen", 120000, false);
                     }
@@ -3884,6 +4022,7 @@ public class MainActivity extends Activity {
     }
 
     private void dispatchCommand(String text) {
+        if (handleSkipGoal(text)) return;
         if (handleCenterVideoGoal(text)) return;
         if (isDuplicateCommand(text)) return;
         boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
@@ -3961,6 +4100,9 @@ public class MainActivity extends Activity {
                     handleMediaCommand(goal, MediaControl.PAUSE);
                     return;
                 }
+                // 7.4: 교정 결과가 화면/영상 재생·스킵이면 로컬 처리 먼저
+                if (handleSkipGoal(goal)) return;
+                if (handleCenterVideoGoal(goal)) return;
                 int mediaCmd = MediaControl.parse(goal);
                 if (mediaCmd != MediaControl.NONE) {
                     if (!isDuplicateCommand(goal)) {
@@ -4054,6 +4196,8 @@ public class MainActivity extends Activity {
             handleMediaCommand(goal, MediaControl.PAUSE);
             return;
         }
+        if (handleSkipGoal(goal)) return;
+        if (handleCenterVideoGoal(goal)) return;
         int mediaCmd = MediaControl.parse(goal);
         if (mediaCmd != MediaControl.NONE) { handleMediaCommand(goal, mediaCmd); return; }
         runCommand(goal, true, true);
@@ -4744,9 +4888,12 @@ public class MainActivity extends Activity {
         // 둔다. 이미 열려 있어 자동재생 중이어도 눌러서 멈춘다.
         if (isYouTubeOpenWithoutPlay(goal)) {
             startYouTubePausedHold("openYouTubeGoal", 120000, true);
-        } else if (isYouTubeGoal(goal) && hasPlayInstruction(goal)) {
-            clearYouTubePausedHold("playYouTubeGoal");
+        } else if (hasPlayInstruction(goal)) {
+            // 7.4: "화면 재생해 줘"처럼 유튜브 단어가 없어도 명시 재생
+            // 지시면 실행 전에 일시정지 유지를 반드시 푼다.
+            clearYouTubePausedHold("explicitPlayGoal");
         }
+        if (handleSkipGoal(goal)) return;
         // 6.9: "유튜브 홈 화면으로 가"는 에이전트 루프 없이 홈 탭을
         // 직접 눌러 확실히 이동하고, 영상은 일시정지 상태로 둔다.
         if (suppressYouTubeHomeOnce) {
@@ -5107,6 +5254,9 @@ public class MainActivity extends Activity {
     private boolean execute(PilotAccessibilityService svc, String type, JSONObject a) throws Exception {
         switch (type) {
             case "click": {
+                if (hasPlayInstruction(currentGoal)) {
+                    clearYouTubePausedHold("explicitPlayClick");
+                }
                 boolean okClick = svc.clickIndex(a.optInt("index", -1));
                 // 6.8: 재생 지시 없이 유튜브 안에서 눌러 영상이 시작되면 멈춘다.
                 if (okClick && youtubeForeground()
@@ -5116,6 +5266,9 @@ public class MainActivity extends Activity {
                 return okClick;
             }
             case "click_xy": {
+                if (hasPlayInstruction(currentGoal)) {
+                    clearYouTubePausedHold("explicitPlayTap");
+                }
                 boolean okTap = svc.tap(a.optInt("x"), a.optInt("y"));
                 if (okTap && youtubeForeground()
                         && !hasPlayInstruction(currentGoal)) {
@@ -5142,10 +5295,9 @@ public class MainActivity extends Activity {
             case "open_app": return openApp(a.optString("app", ""));
             case "open_settings": return openSettings(a.optString("screen", "main"));
             case "media_play":
-                // 7.1 이중 방어: 명시 재생 지시가 없거나 유튜브 일시정지
-                // 유지 중이면 어떤 경로로도 재생 키를 보내지 않는다.
-                if (!hasPlayInstruction(currentGoal) || youtubeHoldActive()
-                        || youtubePausedHold.get()) {
+                // 7.4: 명시 재생 지시가 있으면 hold가 재생을 막으면 안 된다.
+                // 실행 전에 유지를 풀고 재생한다. 지시가 없을 때만 차단.
+                if (!hasPlayInstruction(currentGoal)) {
                     DiagLog.log("media", "media_play 차단 goal=" + currentGoal
                             + " hold=" + youtubePausedHold.get());
                     return false;
@@ -5160,16 +5312,14 @@ public class MainActivity extends Activity {
                 }
                 return true;
             case "media_next":
-                if (!hasMediaInstruction(currentGoal, "media_next")
-                        || youtubeHoldActive() || youtubePausedHold.get()) {
+                if (!hasMediaInstruction(currentGoal, "media_next")) {
                     DiagLog.log("media", "media_next 차단 goal=" + currentGoal);
                     return false;
                 }
                 clearYouTubePausedHold("agentMediaNext");
                 MediaControl.send(this, MediaControl.NEXT); return true;
             case "media_prev":
-                if (!hasMediaInstruction(currentGoal, "media_prev")
-                        || youtubeHoldActive() || youtubePausedHold.get()) {
+                if (!hasMediaInstruction(currentGoal, "media_prev")) {
                     DiagLog.log("media", "media_prev 차단 goal=" + currentGoal);
                     return false;
                 }

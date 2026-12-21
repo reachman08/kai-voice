@@ -365,6 +365,63 @@ public class PilotAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * 7.4: 글자/설명에 단어가 들어간 요소를 찾아 누른다 (스킵 버튼용).
+     * "광고 건너뛰기", "Skip ad"처럼 긴 문구도 잡고, 아래쪽 후보를 우선한다.
+     */
+    public synchronized boolean clickByTextContains(String... labels) {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return false;
+            List<AccessibilityNodeInfo> found = new ArrayList<>();
+            collectByTextContains(root, labels, found, 0);
+            AccessibilityNodeInfo best = null;
+            int bestTop = -1;
+            Rect r = new Rect();
+            for (AccessibilityNodeInfo n : found) {
+                n.getBoundsInScreen(r);
+                if (r.width() <= 0 || r.height() <= 0) continue;
+                if (r.top > bestTop) { bestTop = r.top; best = n; }
+            }
+            if (best == null) return false;
+            AccessibilityNodeInfo cur = best;
+            for (int i = 0; i < 5 && cur != null; i++) {
+                if (cur.isClickable()
+                        && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true;
+                }
+                cur = cur.getParent();
+            }
+            best.getBoundsInScreen(r);
+            return tap(r.centerX(), r.centerY());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void collectByTextContains(AccessibilityNodeInfo node,
+                                       String[] labels,
+                                       List<AccessibilityNodeInfo> out,
+                                       int depth) {
+        if (node == null || depth > 40 || out.size() > 30) return;
+        CharSequence t = node.getText();
+        CharSequence d = node.getContentDescription();
+        String text = t == null ? "" : t.toString().trim();
+        String desc = d == null ? "" : d.toString().trim();
+        for (String label : labels) {
+            if ((!text.isEmpty() && text.toLowerCase(java.util.Locale.ROOT)
+                        .contains(label.toLowerCase(java.util.Locale.ROOT)))
+                    || (!desc.isEmpty() && desc.toLowerCase(java.util.Locale.ROOT)
+                        .contains(label.toLowerCase(java.util.Locale.ROOT)))) {
+                out.add(node);
+                break;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectByTextContains(node.getChild(i), labels, out, depth + 1);
+        }
+    }
+
     private void collectByText(AccessibilityNodeInfo node, String[] labels,
                                List<AccessibilityNodeInfo> out, int depth) {
         if (node == null || depth > 40 || out.size() > 30) return;

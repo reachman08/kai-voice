@@ -29,7 +29,7 @@ public class MediaControl {
         String compact = t.replaceAll("[\\s\\p{Punct}]+", "");
         if (compact.isEmpty() || compact.length() > 42) return NONE;
 
-        boolean media = containsAny(t, "음악", "노래", "유튜브", "영상",
+        boolean media = containsAny(t, "음악", "노래", "유튜브", "영상", "화면",
                 "비디오", "music", "song", "youtube", "video", "曲", "音楽",
                 "動画", "视频", "música", "musique");
         boolean directive = containsAny(compact, "해줘", "해주세요", "해라",

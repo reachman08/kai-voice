@@ -699,6 +699,8 @@ public class Lang {
         put("ko","center_video_played","▶ 화면 가운데 영상을 눌러 재생했어요.");
         put("ko","center_video_fail_open","❌ 유튜브 화면이 뜨지 않아서 가운데 영상을 재생하지 못했어요. 유튜브를 열어 둔 채 다시 말씀해 주세요.");
         put("ko","center_video_fail_tap","❌ 화면 가운데 영상을 누르지 못했어요. 접근성이 켜져 있는지 확인하고 다시 말씀해 주세요.");
+        put("ko","skip_done","⏭ 스킵 버튼을 눌렀어요.");
+        put("ko","skip_not_found","❌ 스킵 버튼을 찾지 못했어요. 광고가 끝나면 다시 말씀해 주세요.");
         put("ko","center_video_fail_play","❌ 가운데 영상을 눌렀지만 재생이 시작되지 않았어요. 영상을 손으로 한 번 누르거나 다시 말씀해 주세요.");
         put("en","diag_title","🩺 Diagnostics · Battery saver (5.4)");
         put("en","diag_desc","Records where things get stuck, in time order. Copy it and send it to Kai to get fixes based on the log. Your full API key is never recorded.");
@@ -719,6 +721,8 @@ public class Lang {
         put("en","center_video_played","▶ Tapped the video in the center of the screen and played it.");
         put("en","center_video_fail_open","❌ YouTube did not come to the front, so I could not play the center video. Please open YouTube and say it again.");
         put("en","center_video_fail_tap","❌ I could not tap the video in the center of the screen. Please check accessibility and say it again.");
+        put("en","skip_done","⏭ Tapped the skip button.");
+        put("en","skip_not_found","❌ I could not find a skip button. Please say it again when the ad ends.");
         put("en","center_video_fail_play","❌ I tapped the center video but playback did not start. Please tap it once or say it again.");
         put("ja","empty_transcript","🗣 声は聞こえましたが言葉が聞き取れませんでした。同じ録音をもう一度聞いても空でした。もう少し近づいて言ってください。");
         put("ja","battery_bubble","🔋 バッテリー最適化の除外がオフです。節電でKaiVoiceが止まると他のアプリで聞き取りが切れることがあります。KaiVoiceの診断カードから許可してください。");
@@ -726,6 +730,8 @@ public class Lang {
         put("ja","center_video_played","▶ 画面中央の動画をタップして再生しました。");
         put("ja","center_video_fail_open","❌ YouTube画面が表示されず、中央の動画を再生できませんでした。YouTubeを開いてもう一度言ってください。");
         put("ja","center_video_fail_tap","❌ 画面中央の動画をタップできませんでした。ユーザー補助を確認してもう一度言ってください。");
+        put("ja","skip_done","⏭ スキップボタンを押しました。");
+        put("ja","skip_not_found","❌ スキップボタンが見つかりませんでした。広告が終わったらもう一度言ってください。");
         put("ja","center_video_fail_play","❌ 中央の動画をタップしましたが再生が始まりませんでした。もう一度言ってください。");
         put("my","empty_transcript","🗣 အသံကြားရပေမယ့် စကားကို နားမလည်နိုင်ပါ။ တူညီသောအသံဖမ်းကို ထပ်နားထောင်သော်လည်း ဗလာဖြစ်နေသည်။ နည်းနည်းနီးနီး ထပ်ပြောပါ။");
         put("my","battery_bubble","🔋 Battery optimization exemption ပိတ်ထားသည်။ ဘက်ထရီချွေတာမှုက KaiVoice ကို ရပ်လိုက်လျှင် အခြား app များတွင် နားထောင်ခြင်း ပြတ်နိုင်သည်။ KaiVoice diagnostics card မှ ခွင့်ပြုပါ။");
