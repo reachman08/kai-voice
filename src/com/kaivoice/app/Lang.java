@@ -503,7 +503,7 @@ public class Lang {
         put("ko","mic_level","🎙 마이크 음량 %s");
         put("ko","mic_low","🎙 목소리가 작게 들려요. 폰을 입 가까이 대고 조금 더 크게 말씀하세요.");
         put("ko","partial_heard","👂 듣는 중: %s");
-        put("ko","lang_mismatch","⚠️ 인식 언어가 폰 언어와 달라요. 지금은 %s로 듣고, 폰 언어는 %s예요. 말씀하시는 언어와 다르면 인식이 떨어져요.");
+        put("ko","lang_chosen_ok","✅ 선택하신 언어(%s)로 듣고 있어요. 폰 언어와 달라도 괜찮아요.");
         put("ko","recog_lang_info","지금 음성 인식 언어: %s · 폰 언어: %s");
         put("en","asr_title","🎯 Speech recognition accuracy (5.3)");
         put("en","asr_desc","Tuned to listen well in every language, not just Korean. It hints common commands and app names in your language, waits so speech is not cut off, and picks the best of several candidates. Words appear on screen while you speak.");
@@ -531,7 +531,9 @@ public class Lang {
         put("en","mic_level","🎙 Microphone level %s");
         put("en","mic_low","🎙 Your voice sounds quiet. Hold the phone closer to your mouth and speak a little louder.");
         put("en","partial_heard","👂 Hearing: %s");
-        put("en","lang_mismatch","⚠️ The recognition language differs from the phone language. Listening in %s; phone language is %s. Recognition drops if this is not the language you speak.");
+        put("en","lang_chosen_ok","✅ Listening in your chosen language (%s). It is fine if it differs from your phone language.");
+        put("ja","lang_chosen_ok","✅ 選んだ言語（%s）で聞いています。スマホの言語と違っても大丈夫です。");
+        put("my","lang_chosen_ok","✅ ရွေးထားသော ဘာသာစကား (%s) ဖြင့် နားထောင်နေပါတယ်။ ဖုန်းဘာသာစကားနှင့် မတူလည်း အဆင်ပြေပါတယ်။");
         put("en","recog_lang_info","Speech recognition language: %s · Phone language: %s");
 
         // API 키 저장 확인 (5.2): 저장됐는지 분명히 보여준다

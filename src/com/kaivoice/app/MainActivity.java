@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
     private float enrolledPitch() { return prefs.getFloat("voice_pitch", -1f); }
 
     private TextView statusView, logView, historyView, a11yStatusView, langView, overlayStatusView;
-    private TextView partialView, micLevelView, langWarnView;   // 4.8 인식 표시
+    private TextView partialView, micLevelView, langInfoView;   // 4.8 인식 표시
     private EqualizerView eqView;   // 메인 화면 이퀄라이저 (5.0 세그먼트)
     private EqualizerView headerEq; // 헤더 로고 이퀄라이저 (같은 상태로 움직임)
     private LinearLayout chatLayout;
@@ -585,10 +585,10 @@ public class MainActivity extends Activity {
         langView = label("", 16, BLUE, true);
         langView.setPadding(0, dp(4), 0, 0);
         setCard.addView(langView);
-        langWarnView = label("", 13, RED, false);
-        langWarnView.setPadding(0, dp(6), 0, 0);
-        langWarnView.setVisibility(View.GONE);
-        setCard.addView(langWarnView);
+        langInfoView = label("", 13, GREEN, false);
+        langInfoView.setPadding(0, dp(6), 0, 0);
+        langInfoView.setVisibility(View.GONE);
+        setCard.addView(langInfoView);
         Button langBtn = primaryButton("🌐  " + t("language"), BLUE);
         langBtn.setOnClickListener(v -> showLanguagePicker());
         setCard.addView(langBtn);
@@ -1087,16 +1087,17 @@ public class MainActivity extends Activity {
         String tag = langTag();
         langView.setText("🌐 " + Lang.nativeNameFor(tag)
                 + ("auto".equals(tag) ? " (" + Lang.effectiveTag(tag) + ")" : " (" + tag + ")"));
-        // 4.8: 고른 인식 언어가 폰 언어와 다르면 알려준다 (말하는 언어와 다르면 인식률 하락)
-        if (langWarnView != null) {
+        // 5.7: 직접 고른 언어가 폰 언어와 달라도 의도한 선택이므로
+        // 빨간 경고 대신 "선택한 언어로 듣고 있어요" 긍정 안내를 보여준다.
+        if (langInfoView != null) {
             String recogLang = Lang.localeFor(tag).getLanguage();
             String phoneLang = Locale.getDefault().getLanguage();
-            if (!"auto".equals(tag) && !recogLang.equals(phoneLang)) {
-                langWarnView.setText(String.format(Locale.getDefault(), t("lang_mismatch"),
-                        Lang.effectiveTag(tag), Locale.getDefault().toLanguageTag()));
-                langWarnView.setVisibility(View.VISIBLE);
+            if (Lang.isExplicit(tag) && !recogLang.equals(phoneLang)) {
+                langInfoView.setText(String.format(Locale.getDefault(), t("lang_chosen_ok"),
+                        Lang.nativeNameFor(tag)));
+                langInfoView.setVisibility(View.VISIBLE);
             } else {
-                langWarnView.setVisibility(View.GONE);
+                langInfoView.setVisibility(View.GONE);
             }
         }
         if (recogInfoView != null) {
