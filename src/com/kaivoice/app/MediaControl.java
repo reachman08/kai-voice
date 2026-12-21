@@ -94,8 +94,8 @@ public class MediaControl {
                 || compact.equals("resume") || compact.equals("再生")
                 || compact.equals("播放") || compact.equals("reproduce")
                 || compact.equals("joue");
-        if (playWord || (media && (directive || compact.endsWith("재생")
-                || compact.endsWith("play"))
+        // 7.1: "영상 재생" 같은 언급은 재생 지시가 아니다. 지시형만 인정.
+        if (playWord || (media && directive
                 && containsAny(compact, "재생", "틀어", "play", "resume",
                         "再生", "播放", "reproduce"))) {
             return PLAY;

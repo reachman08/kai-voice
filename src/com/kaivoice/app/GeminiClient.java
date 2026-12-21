@@ -61,6 +61,8 @@ public class GeminiClient {
             + "open_app/open_settings는 사용자가 앱이나 설정을 열라고 명확히 지시한 경우에만 써. "
             + "목표에 없는 다른 앱을 스스로 열지 마. media_play/media_pause/media_next/media_prev도 "
             + "사용자가 재생·일시정지·다음·이전을 명확히 지시한 경우에만 써. "
+            + "목표에 재생이라는 단어가 들어 있다는 이유만으로 media_play를 쓰지 마. "
+            + "사용자가 재생하라고 지시하지 않았으면 절대로 재생하지 마. "
             + "home/recents/notifications/quick_settings/lock도 목표에 그 지시가 있을 때만 써. "
             + "스위치/체크박스는 원하는 상태와 다를 때만 클릭해. 검색은 입력칸을 클릭한 뒤 type을 써. "
             + "결제/삭제/전송 버튼은 정말 필요할 때만 누르고 reason 맨 앞에 '위험'이라고 표시해. "

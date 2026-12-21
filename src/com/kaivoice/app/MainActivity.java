@@ -1973,8 +1973,9 @@ public class MainActivity extends Activity {
                     + " suppress=" + suppress + " heldMs=" + heldMs);
             return;
         }
-        MediaControl.send(this, MediaControl.PLAY);
-        DiagLog.log("media", "미디어 재생 재개 1회 reason=" + reason
+        // 7.1: 재생은 사용자가 명시적으로 지시한 경우에만 한다.
+        // 듣기 위해 멈췄던 미디어를 자동으로 다시 재생하지 않는다.
+        DiagLog.log("media", "자동 재생 안 함(명시 지시 없음) reason=" + reason
                 + " pauseReason=" + mediaListenPauseReason
                 + " heldMs=" + heldMs);
     }
@@ -3291,11 +3292,23 @@ public class MainActivity extends Activity {
                 "öffne", "ဖွင့်", "설정", "settings", "設定", "设置");
     }
 
-    private boolean hasMediaInstruction(String goal) {
-        return MediaControl.parse(goal) != MediaControl.NONE
-                || containsAnyLower(goal, "재생", "일시정지", "멈춰",
-                        "다음 곡", "이전 곡", "play", "pause", "next track",
-                        "previous track", "再生", "一時停止", "播放", "暂停");
+    /**
+     * 7.1: 미디어 동작별로 명시 지시가 따로 있어야 한다.
+     * "재생"이라는 단어가 목표에 들어 있다는 이유만으로 media_play를
+     * 허용하지 않는다. 재생은 "재생해줘/틀어줘" 같은 지시형일 때만.
+     */
+    private boolean hasMediaInstruction(String goal, String type) {
+        int parsed = MediaControl.parse(goal);
+        if ("media_play".equals(type)) {
+            return parsed == MediaControl.PLAY && hasPlayInstruction(goal);
+        }
+        if ("media_pause".equals(type)) {
+            return parsed == MediaControl.PAUSE
+                    || MediaControl.isPausePriority(goal);
+        }
+        if ("media_next".equals(type)) return parsed == MediaControl.NEXT;
+        if ("media_prev".equals(type)) return parsed == MediaControl.PREV;
+        return false;
     }
 
     private boolean hasSystemNavigationInstruction(String goal, String type) {
@@ -3848,7 +3861,10 @@ public class MainActivity extends Activity {
                 if (youtubePlay) {
                     openApp("YouTube");
                     ui.postDelayed(() -> {
-                        MediaControl.send(this, MediaControl.PLAY);
+                        // 7.1: 그 사이 일시정지 유지가 걸렸으면 재생하지 않는다.
+                        if (!youtubeHoldActive() && !youtubePausedHold.get()) {
+                            MediaControl.send(this, MediaControl.PLAY);
+                        }
                         finishListenMedia("mediaPlaySent");
                     }, 2500);
                     msg = "유튜브를 열고 재생할게요.";
@@ -4677,7 +4693,8 @@ public class MainActivity extends Activity {
                             && goal.contains("카메라"))
                         || (actionApp.contains("gallery")
                             && (goal.contains("갤러리") || goal.contains("사진"))));
-            boolean largeActionAllowed = explicitInput
+            boolean largeActionAllowed = (explicitInput
+                        && !type.startsWith("media_"))
                     || ("open_app".equals(type)
                         && (hasOpenInstruction(goal) || namedAppInGoal))
                     || ("open_settings".equals(type)
@@ -4686,7 +4703,7 @@ public class MainActivity extends Activity {
                                     "밝기", "볼륨", "배터리", "설정",
                                     "wifi", "bluetooth", "brightness",
                                     "volume", "battery", "settings")))
-                    || (type.startsWith("media_") && hasMediaInstruction(goal))
+                    || (type.startsWith("media_") && hasMediaInstruction(goal, type))
                     || hasSystemNavigationInstruction(goal, type);
             if (largeAction && !largeActionAllowed
                     && !action.optBoolean("_invalid", false)) {
@@ -4706,11 +4723,9 @@ public class MainActivity extends Activity {
                 Thread.sleep(300);
                 continue;
             }
-            // 같은 설명 말풍선을 반복해서 띄우지 않는다 (5.1)
-            if (!reason.isEmpty() && !reason.equals(lastReason)
-                    && !"done".equals(type) && !"fail".equals(type)) {
-                addBubble(reason, false);
-            }
+            // 7.1: AI가 지어낸 이유(reason)는 말풍선으로 띄우지 않는다.
+            // 말풍선에는 실제 들은 명령만 그대로 표시한다(실행 전 표시됨).
+            // reason은 진단/실행 로그에만 남긴다.
             lastReason = reason;
             if (action.optBoolean("_invalid", false)) {
                 invalidCount++;
@@ -4753,11 +4768,11 @@ public class MainActivity extends Activity {
 
             if ("done".equals(type)) {
                 appendLog("✅ " + t("done"));
-                return reason.isEmpty() ? t("done") : reason;
+                return t("done");
             }
             if ("fail".equals(type)) {
                 appendLog("❌ " + reason);
-                return reason.isEmpty() ? t("not_heard") : reason;
+                return t("not_heard");
             }
             if (isRisky(action) && guardRisky()) {
                 if (!confirmRiskyByVoice(reason)) {
@@ -4871,6 +4886,14 @@ public class MainActivity extends Activity {
             case "open_app": return openApp(a.optString("app", ""));
             case "open_settings": return openSettings(a.optString("screen", "main"));
             case "media_play":
+                // 7.1 이중 방어: 명시 재생 지시가 없거나 유튜브 일시정지
+                // 유지 중이면 어떤 경로로도 재생 키를 보내지 않는다.
+                if (!hasPlayInstruction(currentGoal) || youtubeHoldActive()
+                        || youtubePausedHold.get()) {
+                    DiagLog.log("media", "media_play 차단 goal=" + currentGoal
+                            + " hold=" + youtubePausedHold.get());
+                    return false;
+                }
                 clearYouTubePausedHold("agentMediaPlay");
                 MediaControl.send(this, MediaControl.PLAY); return true;
             case "media_pause":
@@ -4881,9 +4904,19 @@ public class MainActivity extends Activity {
                 }
                 return true;
             case "media_next":
+                if (!hasMediaInstruction(currentGoal, "media_next")
+                        || youtubeHoldActive() || youtubePausedHold.get()) {
+                    DiagLog.log("media", "media_next 차단 goal=" + currentGoal);
+                    return false;
+                }
                 clearYouTubePausedHold("agentMediaNext");
                 MediaControl.send(this, MediaControl.NEXT); return true;
             case "media_prev":
+                if (!hasMediaInstruction(currentGoal, "media_prev")
+                        || youtubeHoldActive() || youtubePausedHold.get()) {
+                    DiagLog.log("media", "media_prev 차단 goal=" + currentGoal);
+                    return false;
+                }
                 clearYouTubePausedHold("agentMediaPrev");
                 MediaControl.send(this, MediaControl.PREV); return true;
             case "wait": Thread.sleep(Math.min(a.optInt("seconds", 2), 10) * 1000L); return true;
