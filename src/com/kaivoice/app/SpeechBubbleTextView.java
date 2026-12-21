@@ -9,7 +9,7 @@ import android.graphics.RectF;
 import android.widget.TextView;
 
 /**
- * 꼬리 달린 만화 말풍선 (4.6).
+ * 꼬리 달린 만화 말풍선 (4.6, 5.0에서 얇고 세련되게).
  * 둥근 사각형에 작은 삼각형 꼬리가 붙어, 옆의 KaiVoice 아이콘(왼쪽)이나
  * 내 쪽(오른쪽)을 가리킨다. 오버레이 말풍선과 앱 안 채팅에서 함께 쓴다.
  */
@@ -35,10 +35,10 @@ public class SpeechBubbleTextView extends TextView {
         this.fillColor = fillColor;
         this.strokeColor = strokeColor;
         float d = getResources().getDisplayMetrics().density;
-        int tail = (int) (9 * d);
+        int tail = (int) (7 * d);
         // 꼬리 쪽에 여백을 더 줘서 글자가 꼬리와 겹치지 않게
-        setPadding((int) (14 * d) + (tailLeft ? tail : 0), (int) (10 * d),
-                (int) (14 * d) + (tailLeft ? 0 : tail), (int) (10 * d));
+        setPadding((int) (11 * d) + (tailLeft ? tail : 0), (int) (7 * d),
+                (int) (11 * d) + (tailLeft ? 0 : tail), (int) (7 * d));
         invalidate();
     }
 
@@ -47,10 +47,10 @@ public class SpeechBubbleTextView extends TextView {
         float d = getResources().getDisplayMetrics().density;
         float w = getWidth();
         float h = getHeight();
-        float tail = 9 * d;          // 꼬리 길이
-        float r = Math.min(18 * d, h / 2f);
-        float tailY = Math.min(20 * d, h / 2f);   // 꼬리 중심 높이 (아이콘 중심쯤)
-        float tailHalf = 7 * d;
+        float tail = 7 * d;          // 꼬리 길이 (5.0: 짧고 얇게)
+        float r = Math.min(14 * d, h / 2f);
+        float tailY = Math.min(16 * d, h / 2f);   // 꼬리 중심 높이 (아이콘 중심쯤)
+        float tailHalf = 5 * d;
         float x0 = tailLeft ? tail : 0;
         float x1 = tailLeft ? w : w - tail;
 
@@ -84,7 +84,7 @@ public class SpeechBubbleTextView extends TextView {
         canvas.drawPath(path, fillPaint);
         if (strokeColor != Color.TRANSPARENT) {
             strokePaint.setColor(strokeColor);
-            strokePaint.setStrokeWidth(Math.max(1f, d));
+            strokePaint.setStrokeWidth(Math.max(0.75f, d * 0.6f));  // 헤어라인 테두리
             canvas.drawPath(path, strokePaint);
         }
         super.onDraw(canvas);
