@@ -14,6 +14,7 @@ import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -103,6 +104,11 @@ public class MainActivity extends Activity {
     private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
     private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
     private boolean asrCorrect() { return prefs.getBoolean("asr_correct", true); }
+    private boolean asrLangDetect() { return prefs.getBoolean("asr_lang_detect", true); }
+    // 4.9: 언어 자동 감지 결과와, 이 폰에서 감지가 안 될 때의 세션 내 폴백
+    private volatile String detectedLangTag = "";
+    private volatile boolean langDetectUnsupported = false;
+    private TextView detectedLangView, recogInfoView;
     private TextView updateStatusView;
     private EditText repoInput;
     private float enrolledPitch() { return prefs.getFloat("voice_pitch", -1f); }
@@ -700,16 +706,27 @@ public class MainActivity extends Activity {
 
         root.addView(v42Card);
 
-        // 4.8 카드: 음성 인식 정확도
+        // 4.8/4.9 카드: 음성 인식 정확도 (모든 언어)
         LinearLayout v48Card = card();
         v48Card.addView(label(t("asr_title"), 15, TEXT, true));
         TextView v48Desc = label(t("asr_desc"), 13, SUB, false);
         v48Desc.setPadding(0, dp(6), 0, 0);
         v48Card.addView(v48Desc);
-        TextView recogInfo = label(String.format(Locale.getDefault(), t("recog_lang_info"),
+        recogInfoView = label(String.format(Locale.getDefault(), t("recog_lang_info"),
                 Lang.effectiveTag(langTag()), Locale.getDefault().toLanguageTag()), 13, SUB, false);
-        recogInfo.setPadding(0, dp(8), 0, 0);
-        v48Card.addView(recogInfo);
+        recogInfoView.setPadding(0, dp(8), 0, 0);
+        v48Card.addView(recogInfoView);
+        detectedLangView = label("", 13, SUB, false);
+        detectedLangView.setPadding(0, dp(4), 0, 0);
+        v48Card.addView(detectedLangView);
+        refreshDetectedLangView();
+        addGuardSwitch(v48Card, "asr_lang_detect", "asr_lang_detect_desc", "asr_lang_detect", true,
+                () -> { langDetectUnsupported = false; refreshDetectedLangView(); });
+        if (Build.VERSION.SDK_INT < 34) {
+            TextView noDetect = label(t("lang_detect_unsupported"), 13, SUB, false);
+            noDetect.setPadding(0, dp(4), 0, 0);
+            v48Card.addView(noDetect);
+        }
         addGuardSwitch(v48Card, "asr_correct", "asr_correct_desc", "asr_correct", true, null);
         root.addView(v48Card);
 
@@ -737,6 +754,35 @@ public class MainActivity extends Activity {
                 langWarnView.setVisibility(View.GONE);
             }
         }
+        if (recogInfoView != null) {
+            recogInfoView.setText(String.format(Locale.getDefault(), t("recog_lang_info"),
+                    Lang.effectiveTag(tag), Locale.getDefault().toLanguageTag()));
+        }
+        refreshDetectedLangView();
+    }
+
+    /** 4.9: 감지된 언어를 설정 카드에 표시 */
+    private void refreshDetectedLangView() {
+        if (detectedLangView == null) return;
+        final String text = detectedLangTag == null || detectedLangTag.isEmpty()
+                ? t("detected_lang_none")
+                : String.format(Locale.getDefault(), t("detected_lang"),
+                        Lang.displayNameForTag(detectedLangTag));
+        ui.post(() -> { if (detectedLangView != null) detectedLangView.setText(text); });
+    }
+
+    /** 인식 결과/부분 결과에서 감지 언어를 꺼내 저장·표시 (API 34+ 기기만 값을 줌) */
+    private void noteDetectedLanguage(Bundle results) {
+        if (results == null || Build.VERSION.SDK_INT < 34) return;
+        String tag = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
+        if (tag == null || tag.trim().isEmpty()) return;
+        tag = tag.trim();
+        if (!tag.equals(detectedLangTag)) {
+            detectedLangTag = tag;
+            appendLog("🌐 " + String.format(Locale.getDefault(), t("detected_lang"),
+                    Lang.displayNameForTag(tag)));
+        }
+        refreshDetectedLangView();
     }
 
     /** 보호 기능 스위치 한 줄 (제목 + 쉬운 설명) */
@@ -1231,6 +1277,16 @@ public class MainActivity extends Activity {
                     listening.set(false);
                     setEq(EqualizerView.IDLE);
                     muteRecognizerBeep(700);   // 오류 삐 소리 억제
+                    // 4.9: 이 폰이 언어 자동 감지를 못 하면, 감지 없이 고른 언어로 다시 듣는다
+                    if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                            || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+                            && asrLangDetect() && !langDetectUnsupported) {
+                        langDetectUnsupported = true;
+                        appendLog("🌐 " + t("lang_detect_unsupported"));
+                        if (confirmLatch != null) restartListeningForConfirm();
+                        else if (voiceMode.get() && !running.get()) restartListening(300);
+                        return;
+                    }
                     if (confirmLatch != null) { restartListeningForConfirm(); return; }
                     if (!voiceMode.get() || running.get()) return;
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
@@ -1255,9 +1311,14 @@ public class MainActivity extends Activity {
                     }
                     float[] scores = results.getFloatArray(
                             SpeechRecognizer.CONFIDENCE_SCORES);
+                    noteDetectedLanguage(results);   // 4.9 감지 언어 표시
                     handleHeardCandidates(texts, scores);
                 }
+                @Override public void onLanguageDetection(Bundle p) {
+                    noteDetectedLanguage(p);   // 4.9: API 34+ 언어 감지 콜백
+                }
                 @Override public void onPartialResults(Bundle p) {
+                    noteDetectedLanguage(p);
                     // 4.8: 듣는 동안 들리는 말을 바로 보여준다 (말풍선으로는 안 띄움)
                     ArrayList<String> texts = p.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
@@ -1284,22 +1345,32 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         // 온라인 인식이 더 정확하므로 오프라인 우선은 끈다
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
+        // 4.9 언어 자동 감지 (API 34+ 지원 기기): 말씀하시는 언어를 스스로 알아채
+        // 그 언어로 듣고, 문장 중간에 언어가 바뀌어도 따라간다.
+        // 고른/폰 언어를 맨 앞에 두고, 지원 언어 전체를 후보로 준다.
+        if (asrLangDetect() && !langDetectUnsupported
+                && Build.VERSION.SDK_INT >= 34) {
+            ArrayList<String> allowed = Lang.detectionAllowedTags(langTag());
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, allowed);
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
+                    RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, allowed);
+        }
         // 말이 중간에 끊기지 않게 침묵을 조금 더 기다린다.
-        // 예/아니오 확인 대답은 짧으니 더 빨리 확정한다.
+        // 예/아니오 확인 대답은 짧으니 더 빨리 확정하되, 언어별로 기준을 맞춘다 (4.9).
         boolean confirming = confirmLatch != null;
+        int[] silence = Lang.silenceMillis(langTag(), confirming);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                confirming ? 1200 : 2200);
+                silence[0]);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                confirming ? 800 : 1600);
+                silence[1]);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                confirming ? 500 : 1200);
-        // 자주 쓰는 명령·앱 이름을 힌트로 줘서 인식률을 올린다 (지원 기기에서만 동작)
-        ArrayList<String> bias = new ArrayList<>();
-        String[] biasWords = {"유튜브", "카카오톡", "네이버", "구글", "크롬", "설정",
-                "열어줘", "검색해줘", "종료", "결제", "삭제", "전송",
-                "YouTube", "Google", "Chrome", "LINE", "KaiVoice"};
-        for (String w : biasWords) bias.add(w);
-        intent.putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, bias);
+                silence[2]);
+        // 4.9: 선택 언어(+감지 언어)의 흔한 명령·앱 이름을 힌트로 줘서
+        // 어느 언어든 인식률을 올린다 (지원 기기에서만 동작)
+        intent.putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
+                Lang.biasingStringsFor(langTag(), detectedLangTag));
         listening.set(true);
         showListening();
         muteRecognizerBeep(2500);   // 시작 삐 소리 억제 (준비되면 더 일찍 복원)
@@ -1410,19 +1481,28 @@ public class MainActivity extends Activity {
             stopVoiceMode();   // 종료라고 했으면 소리 없이 멈춤
             return;
         }
-        // 잡음 거르기 (4.8 완화): 예전 기준(신뢰도 40%/55%, 2글자 이하 거부)은
-        // "켜줘/꺼줘" 같은 짧은 진짜 명령까지 버렸다. 기준을 낮추고,
-        // 다른 후보가 또렷하면 버리지 않는다.
+        // 잡음 거르기 (4.8 완화, 4.9 언어 공정성): 짧은 진짜 명령까지 버리지 않게
+        // 기준을 낮추고, 다른 후보가 또렷하면 버리지 않는다.
+        // 글자 수는 코드포인트로 세고(미얀마어 결합 문자·이모지 등),
+        // 공백 없이 쓰는 언어(중국어·일본어·태국어·미얀마어)는 짧은 명령이
+        // 정상이라 길이 기준을 더 낮춘다. 신뢰도 점수는 언어마다 분포가 달라
+        // 기준을 조금 더 낮춰 특정 언어가 불리하지 않게 한다.
         if (guardNoise()) {
             String trimmed = text.trim();
-            boolean tooShort = trimmed.length() <= 1;
-            boolean unclear = confidence >= 0 && confidence < 0.25f;
-            boolean shortUnclear = !trimmed.contains(" ") && trimmed.length() <= 4
-                    && confidence >= 0 && confidence < 0.35f;
+            int cp = trimmed.codePointCount(0, trimmed.length());
+            boolean noSpace = Lang.noSpaceScript(langTag())
+                    || (detectedLangTag != null && !detectedLangTag.isEmpty()
+                        && Lang.noSpaceScript(detectedLangTag));
+            boolean tooShort = cp <= 1 && confidence >= 0 && confidence < 0.5f;
+            boolean unclear = confidence >= 0 && confidence < 0.20f;
+            boolean shortUnclear = !trimmed.contains(" ")
+                    && cp <= (noSpace ? 2 : 4)
+                    && confidence >= 0 && confidence < 0.30f;
             boolean hasClearAlternative = false;
             for (int i = 0; i < texts.size(); i++) {
-                if (texts.get(i).trim().length() >= 3
-                        && (scores[i] < 0 || scores[i] >= 0.35f)) {
+                String alt = texts.get(i).trim();
+                if (alt.codePointCount(0, alt.length()) >= 2
+                        && (scores[i] < 0 || scores[i] >= 0.30f)) {
                     hasClearAlternative = true;
                     break;
                 }
@@ -1471,8 +1551,10 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String corrected = fallback;
             try {
+                String detectedName = detectedLangTag == null || detectedLangTag.isEmpty()
+                        ? null : Lang.englishNameFor(detectedLangTag);
                 String out = GeminiClient.correctCommand(apiKey, texts, scores,
-                        history, Lang.englishNameFor(langTag()));
+                        history, Lang.englishNameFor(langTag()), detectedName);
                 if (out != null && !out.trim().isEmpty()) corrected = out.trim();
             } catch (Exception e) {
                 appendLog("✏️ 후보 교정 실패, 들은 대로 실행해요.");
