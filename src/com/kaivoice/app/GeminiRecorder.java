@@ -28,6 +28,10 @@ public class GeminiRecorder {
 
     public static final int SAMPLE_RATE = 16000;
 
+    // 6.7: 듣기 세션이 반복돼도 배경 기준선을 매번 낮게 초기화하지 않는다.
+    // 초기화하면 이미 재생 중인 영상 대사가 갑자기 커진 근접 음성처럼 보인다.
+    private static volatile double lastBaseline = 0.0;
+
     public static final int OK = 0;          // 말소리를 녹음함 (wav 있음)
     public static final int NO_SPEECH = 1;   // 대기 시간 동안 말소리 없음
     public static final int MIC_ERROR = 2;   // 마이크를 열지 못함/소리가 전혀 안 들어옴
@@ -57,7 +61,15 @@ public class GeminiRecorder {
         public int otherSoundCandidates = 0; // 6.3: 음높이 미확인 다른 소리 후보 수
         public boolean onsetDetected = false; // 6.4: VAD가 말 시작을 잡았는지
         public long onsetWaitMs = -1;         // 6.4: 듣기 시작부터 onset까지
-        public boolean mediaPausedAtStart = false; // 6.5: 시작 시점 미디어 일시정지(또는 덕킹) 여부
+        public boolean mediaPlayingAtStart = false; // 6.7: 시작 시점 미디어 재생 여부
+        // 6.7 실행 게이트 증거. 영상/주변 소리가 명령으로 실행되지 않게
+        // 근접 음량 급증 또는 등록 음높이 일치가 있어야 ownerEvidence가 된다.
+        public boolean ownerEvidence = false;
+        public boolean proximalEvidence = false;
+        public boolean pitchEvidence = false;
+        public float onsetRatio = 0f;         // onset 음량 / 배경 기준선
+        public float peakRatio = 0f;          // 최대 음량 / 배경 기준선
+        public String evidenceReason = "none";
     }
 
     /**
@@ -94,8 +106,8 @@ public class GeminiRecorder {
      * 6.3 "내 목소리만 듣기": 영상·음악·주변 대화·시끄러운 곳에서도
      * 배경 기준선보다 갑자기 커지는 근접 음성에 집중하고, 등록 음높이가
      * 있으면 그 음높이와 가까운 후보를 우선한다. 음높이가 확인되지 않은
-     * 후보는 덕킹하지 않지만, 본인 명령을 버리지 않기 위해 녹음/전사는
-     * 계속하고 전사 프롬프트가 다른 소리를 무시하게 한다.
+     * 후보는 미디어를 일시정지하지 않으며, 최종 증거가 약하면 실행하지
+     * 않는다. 지시가 없으면 아무것도 하지 않는 것이 6.7 원칙이다.
      */
     public static Result recordUtterance(AtomicBoolean stop, long waitSpeechMs,
                                          long maxRecordMs, long silenceEndMs,
@@ -107,15 +119,16 @@ public class GeminiRecorder {
     }
 
     /**
-     * 6.4: 듣기 시작 시점에 이미 미디어를 덕킹한 상태면, 낮아진 영상
-     * 소리 위로 올라오는 짧은 근접 명령("일시정지")을 더 민감하게 잡는다.
+     * 6.7: 듣기 시작 시점에는 미디어를 일시정지/덕킹하지 않는다.
+     * 미디어가 재생 중이면 배경 기준선을 먼저 학습하고, 근접 음성
+     * 증거가 있을 때만 onset 콜백으로 그때 일시정지하게 한다.
      */
     public static Result recordUtterance(AtomicBoolean stop, long waitSpeechMs,
                                          long maxRecordMs, long silenceEndMs,
                                          float targetPitch, LevelListener listener,
                                          Runnable onSpeechOnset,
                                          boolean ownVoiceOnly,
-                                         boolean mediaPausedAtStart) {
+                                         boolean mediaPlayingAtStart) {
         // VOICE_COMMUNICATION은 통화용 잡음 억제/에코 제거가 걸린 소스라
         // 가까운 목소리를 살리는 데 유리하다. 기기마다 음량이 작을 수 있어
         // 마이크 자체가 안 열리면 다음 소스로 재시도한다.
@@ -127,7 +140,7 @@ public class GeminiRecorder {
         for (int source : sources) {
             Result r = recordOnce(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
                     targetPitch, listener, source, onSpeechOnset, ownVoiceOnly,
-                    mediaPausedAtStart);
+                    mediaPlayingAtStart);
             if (r.error == OK || r.error == NO_SPEECH || r.error == STOPPED) return r;
             if (best == null || r.maxRms > best.maxRms) best = r;
             if (stop != null && stop.get()) break;
@@ -142,10 +155,10 @@ public class GeminiRecorder {
                                      float targetPitch, LevelListener listener,
                                      int source, Runnable onSpeechOnset,
                                      boolean ownVoiceOnly,
-                                     boolean mediaPausedAtStart) {
+                                     boolean mediaPlayingAtStart) {
         Result result = new Result();
         result.source = source;
-        result.mediaPausedAtStart = mediaPausedAtStart;
+        result.mediaPlayingAtStart = mediaPlayingAtStart;
         int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuf <= 0) return result;
@@ -198,12 +211,15 @@ public class GeminiRecorder {
 
             // 주변 소음 수준(노이즈 플로어)을 천천히 따라가며 적응한다.
             // 처음에는 아주 낮게 잡아 작은 목소리도 말 시작으로 인정한다.
-            double noiseFloor = 0.004;
+            double noiseFloor = lastBaseline > 0
+                    ? Math.max(0.002, Math.min(0.08, lastBaseline)) : 0.004;
             // 6.2: 배경 소리(유튜브 영상 속 대화 등) 수준을 계속 따라가는 기준선.
             // 영상 대사는 이 기준선에 흡수돼 말 시작으로 잡히지 않고,
             // 폰 가까이에서 갑자기 커지는 사용자 목소리만 기준선을 확 넘어
             // 명령 시작으로 잡힌다.
-            double baseline = 0.004;
+            double baseline = noiseFloor;
+            double initialBaseline = baseline;
+            long baselineWarmupMs = initialBaseline >= 0.015 ? 300 : 1200;
             double onsetBaseline = 0;
             double onsetRms = 0;
             double maxRms = 0;
@@ -216,8 +232,8 @@ public class GeminiRecorder {
             long totalReadMs = 0;
             boolean anySample = false;
             int otherSoundCandidates = 0;
-            boolean pendingDuck = false; // 음높이 확인 뒤 덕킹할 후보
-            int framesSinceDuckCheck = 0;
+            boolean pendingOwnerPause = false; // 증거 확인 뒤 미디어를 멈출 후보
+            int framesSinceOwnerCheck = 0;
 
             short[] frame = new short[frameSamples];
             while (true) {
@@ -242,44 +258,73 @@ public class GeminiRecorder {
                     listener.onLevel(level, (float) rms);
                 }
 
-                // 말소리 판정: 배경 기준선보다 갑자기 확 커진 소리만 명령
-                // 시작으로 본다. 영상·음악·주변 대화는 기준선에 흡수되고,
-                // 폰 가까이의 주인 목소리는 기준선을 넘어 잡힌다.
-                // 내 목소리 모드는 기준을 조금 낮춰(1.55배) 배경 위로
-                // 올라오는 근접 음성을 놓치지 않되, 단순히 큰 배경 소리
-                // (0.07 초과)만으로는 시작하지 않는다.
-                // 6.4: 시작 시점 덕킹으로 영상 소리가 낮아진 상태에서는
-                // 기준선 대비 1.28배, 40ms(2프레임)만 이어져도 짧은
-                // "일시정지/멈춰" 명령 시작으로 잡는다.
-                double onsetRatio = mediaPausedAtStart ? 1.28
+                // 6.7 말소리 판정: 미디어 재생 중에는 기준을 더 엄격하게 한다.
+                // 듣기 시작 직후에는 영상 소리 기준선을 먼저 학습하므로,
+                // 이미 나오던 대사가 갑자기 커진 근접 음성으로 보이지 않는다.
+                // 단순히 큰 소리만으로는 시작하지 않고 기준선 대비 급증이
+                // 반드시 있어야 한다.
+                double onsetRatio = mediaPlayingAtStart
+                        ? (ownVoiceOnly ? 2.05 : 2.35)
                         : (ownVoiceOnly ? 1.55 : 1.8);
-                double threshold = Math.max(mediaPausedAtStart ? 0.005 : 0.007,
+                double threshold = Math.max(mediaPlayingAtStart ? 0.012 : 0.007,
                         baseline * onsetRatio);
                 boolean loud = rms > threshold
-                        || (ownVoiceOnly && rms >= (mediaPausedAtStart ? 0.055 : 0.11)
-                            && rms > baseline * (mediaPausedAtStart ? 1.12 : 1.25))
-                        || (!ownVoiceOnly && rms > 0.07);
+                        && (!mediaPlayingAtStart || rms >= 0.018)
+                        || (!mediaPlayingAtStart && ownVoiceOnly && rms >= 0.11
+                            && rms > baseline * 1.25)
+                        || (!mediaPlayingAtStart && !ownVoiceOnly && rms > 0.07
+                            && rms > baseline * 1.35);
                 if (!speechStarted) {
                     // 말 시작 전에는 프리롤만 보관하고, 배경 수준을 학습한다.
                     // 후보로 큰 소리가 나는 동안에는 기준선을 얼려서,
                     // 사용자 목소리 시작을 배경으로 학습해 버리지 않는다.
                     preRoll.addLast(frame.clone());
                     while (preRoll.size() > preRollFrames) preRoll.removeFirst();
+                    waitedMs += frameMs;
+                    boolean baselineWarmup = mediaPlayingAtStart
+                            && waitedMs <= baselineWarmupMs;
+                    if (baselineWarmup) {
+                        // 첫 1.2초는 영상 소리 수준을 학습한다. 이 구간에서는
+                        // 등록 음높이와 맞는 근접 음성만 예외로 onset을 허용한다.
+                        boolean pitchCandidate = false;
+                        if (loud && targetPitch > 0 && waitedMs % 200 == 0) {
+                            VoicePrint.Result cand = analyzePreRoll(preRoll, targetPitch);
+                            pitchCandidate = cand.matchedFrames >= 2
+                                    || (cand.pitch > 0
+                                        && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 4.0
+                                        && cand.matchedFrames >= 1);
+                        }
+                        if (!pitchCandidate) {
+                            baseline = baseline * 0.88
+                                    + Math.min(rms, 0.12) * 0.12;
+                            if (baseline < 0.002) baseline = 0.002;
+                            if (baseline > 0.08) baseline = 0.08;
+                            noiseFloor = baseline;
+                            lastBaseline = baseline;
+                            loudRun = 0;
+                            if (waitedMs >= waitSpeechMs) {
+                                result.error = maxRms <= 0.0005 ? MIC_ERROR : NO_SPEECH;
+                                break;
+                            }
+                            continue;
+                        }
+                    }
                     loudRun = loud ? loudRun + 1 : 0;
                     if (loudRun == 0) {
-                        baseline = baseline * 0.97 + Math.min(rms, 0.12) * 0.03;
+                        double alpha = rms < baseline * 0.5 ? 0.12
+                                : (waitedMs <= 2000 ? 0.08 : 0.03);
+                        baseline = baseline * (1.0 - alpha)
+                                + Math.min(rms, 0.12) * alpha;
                         if (baseline < 0.002) baseline = 0.002;
                         if (baseline > 0.08) baseline = 0.08;
                         noiseFloor = baseline;
+                        lastBaseline = baseline;
                     }
-                    waitedMs += frameMs;
-                    if (loudRun >= (mediaPausedAtStart ? 2 : 3)) {
+                    if (loudRun >= 3) {
                         // 말 시작: 프리롤부터 WAV에 넣어 첫 음절이 잘리지 않게.
-                        // 등록 음높이와 가깝거나 아주 근접한 소리면 즉시 다른
-                        // 소리를 덕킹한다. 음높이가 아직 확인되지 않아도 본인
-                        // 명령을 버리지 않기 위해 녹음은 시작하고, 말하는 동안
-                        // 음높이가 확인되면 그때 덕킹한다. 끝까지 확인되지
-                        // 않으면 전사 프롬프트가 다른 소리를 무시한다.
+                        // 6.7: 미디어 일시정지는 근접 음성 증거가 있을 때만 한다.
+                        // 등록 음높이 일치, 또는 기준선 대비 뚜렷한 음량 급증이
+                        // 없으면 영상/주변 소리로 보고 미디어를 건드리지 않는다.
                         speechStarted = true;
                         result.onsetDetected = true;
                         result.onsetWaitMs = waitedMs;
@@ -287,21 +332,24 @@ public class GeminiRecorder {
                         onsetRms = rms;
                         result.baselineRms = (float) onsetBaseline;
                         result.onsetRms = (float) onsetRms;
-                        boolean duckNow = true;
-                        if (ownVoiceOnly && targetPitch > 0 && !mediaPausedAtStart) {
+                        boolean pitchMatch = false;
+                        if (targetPitch > 0) {
                             VoicePrint.Result cand = analyzePreRoll(preRoll, targetPitch);
-                            boolean pitchMatch = cand.matchedFrames >= 1
+                            pitchMatch = cand.matchedFrames >= 2
                                     || (cand.pitch > 0
-                                        && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 6.0);
-                            boolean veryProximal = rms >= Math.max(0.10, baseline * 2.2);
-                            duckNow = pitchMatch || veryProximal;
-                            if (!duckNow) {
-                                otherSoundCandidates++;
-                                pendingDuck = true;
-                                framesSinceDuckCheck = 0;
-                            }
+                                        && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 4.0
+                                        && cand.matchedFrames >= 1);
                         }
-                        if (duckNow && onSpeechOnset != null) {
+                        boolean veryProximal = rms >= Math.max(0.075, baseline * 2.6)
+                                && rms >= baseline * 2.4;
+                        boolean pauseNow = mediaPlayingAtStart
+                                && (pitchMatch || veryProximal);
+                        if (mediaPlayingAtStart && !pauseNow) {
+                            otherSoundCandidates++;
+                            pendingOwnerPause = true;
+                            framesSinceOwnerCheck = 0;
+                        }
+                        if (pauseNow && onSpeechOnset != null) {
                             try { onSpeechOnset.run(); } catch (Exception ignored) { }
                         }
                         for (short[] pre : preRoll) writePcm(pcm, pre, pre.length);
@@ -321,8 +369,8 @@ public class GeminiRecorder {
                 // 동안 끊기지 않게 한다 (6.2).
                 writePcm(pcm, frame, n);
                 recordedMs += frameMs;
-                if (pendingDuck && ++framesSinceDuckCheck >= 10) {
-                    framesSinceDuckCheck = 0;
+                if (pendingOwnerPause && ++framesSinceOwnerCheck >= 10) {
+                    framesSinceOwnerCheck = 0;
                     VoicePrint.Result cand = new VoicePrint.Result();
                     byte[] soFar = pcm.toByteArray();
                     short[] allSamples = pcmToShorts(soFar);
@@ -332,20 +380,24 @@ public class GeminiRecorder {
                     System.arraycopy(allSamples, allSamples.length - recent,
                             samples, 0, recent);
                     VoicePrint.analyze(samples, samples.length, cand, targetPitch);
-                    boolean pitchMatch = cand.matchedFrames >= 1
-                            || (cand.pitch > 0
-                                && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 6.0);
-                    boolean veryProximal = rms >= Math.max(0.10, onsetBaseline * 2.2);
+                    boolean pitchMatch = targetPitch > 0
+                            && (cand.matchedFrames >= 2
+                                || (cand.pitch > 0
+                                    && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 4.0
+                                    && cand.matchedFrames >= 1));
+                    boolean veryProximal = rms >= Math.max(0.075, onsetBaseline * 2.6)
+                            && rms >= onsetBaseline * 2.4;
                     if (pitchMatch || veryProximal) {
-                        pendingDuck = false;
+                        pendingOwnerPause = false;
                         if (onSpeechOnset != null) {
                             try { onSpeechOnset.run(); } catch (Exception ignored) { }
                         }
                     }
                 }
-                boolean speaking = rms > Math.max(mediaPausedAtStart ? 0.004 : 0.006,
-                        onsetBaseline * (mediaPausedAtStart ? 0.55
-                                : (ownVoiceOnly ? 0.75 : 0.55)));
+                boolean speaking = rms > Math.max(0.006,
+                        Math.min(0.025, onsetBaseline
+                                * (mediaPlayingAtStart ? 0.55
+                                        : (ownVoiceOnly ? 0.75 : 0.55))));
                 if (speaking) {
                     speechFrames++;
                     silenceMs = 0;
@@ -355,13 +407,13 @@ public class GeminiRecorder {
                     noiseFloor = noiseFloor * 0.98 + rms * 0.02;
                 }
                 if (silenceMs >= silenceEndMs
-                        && speechFrames * frameMs >= (mediaPausedAtStart ? 120 : 240)) {
+                        && speechFrames * frameMs >= 240) {
                     result.error = OK;
                     break;
                 }
                 if (recordedMs >= maxRecordMs) {
                     result.error = speechFrames * frameMs
-                            >= (mediaPausedAtStart ? 120 : 240) ? OK : NO_SPEECH;
+                            >= 240 ? OK : NO_SPEECH;
                     break;
                 }
             }
@@ -393,6 +445,7 @@ public class GeminiRecorder {
                     result.matchedPitchFrames = vp.matchedFrames;
                     result.validPitchFrames = vp.validFrames;
                 } catch (Exception ignored) { }
+                evaluateOwnerEvidence(result, targetPitch, mediaPlayingAtStart);
             }
             DiagLog.log("rec", "녹음 종료 error=" + result.error
                     + " durationMs=" + result.durationMs
@@ -402,10 +455,16 @@ public class GeminiRecorder {
                     + " baseline=" + String.format(java.util.Locale.US, "%.4f", result.baselineRms)
                     + " onsetRms=" + String.format(java.util.Locale.US, "%.4f", result.onsetRms)
                     + " ownVoiceOnly=" + ownVoiceOnly
-                    + " mediaPausedAtStart=" + mediaPausedAtStart
+                    + " mediaPlayingAtStart=" + mediaPlayingAtStart
                     + " onsetDetected=" + result.onsetDetected
                     + " onsetWaitMs=" + result.onsetWaitMs
                     + " otherSoundCandidates=" + result.otherSoundCandidates
+                    + " ownerEvidence=" + result.ownerEvidence
+                    + " proximalEvidence=" + result.proximalEvidence
+                    + " pitchEvidence=" + result.pitchEvidence
+                    + " onsetRatio=" + String.format(java.util.Locale.US, "%.2f", result.onsetRatio)
+                    + " peakRatio=" + String.format(java.util.Locale.US, "%.2f", result.peakRatio)
+                    + " evidenceReason=" + result.evidenceReason
                     + " matchedPitchFrames=" + result.matchedPitchFrames
                     + " source=" + source
                     + " ns=" + result.noiseSuppressor
@@ -423,6 +482,63 @@ public class GeminiRecorder {
             try { if (aec != null) aec.release(); } catch (Exception ignored) { }
             try { if (agc != null) agc.release(); } catch (Exception ignored) { }
             try { if (rec != null) rec.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    /**
+     * 6.7 실행 증거 판정. 미디어 재생 중에는 뚜렷한 근접 음량 급증,
+     * 또는 등록 음높이 일치 + 중간 이상 근접성이 있어야 실행을 허용한다.
+     * 등록 음높이와 확실히 다르고 일치 프레임도 없으면 큰 소리여도 막는다.
+     */
+    static void evaluateOwnerEvidence(Result result, float targetPitch,
+                                      boolean mediaPlayingAtStart) {
+        double baseline = Math.max(0.002, result.baselineRms);
+        result.onsetRatio = (float) (result.onsetRms / baseline);
+        result.peakRatio = (float) (result.maxRms / baseline);
+        double pitchDiff = (targetPitch > 0 && result.pitch > 0)
+                ? VoicePrint.semitoneDiff(targetPitch, result.pitch) : -1;
+        result.pitchEvidence = targetPitch > 0
+                && (result.matchedPitchFrames >= 2
+                    || (pitchDiff >= 0 && pitchDiff <= 4.0
+                        && result.matchedPitchFrames >= 1));
+        boolean pitchMismatch = targetPitch > 0 && pitchDiff > 6.0
+                && result.matchedPitchFrames == 0;
+        // onset 기준을 넘었다는 것만으로는 부족하다. 갑자기 커진 영상
+        // 대사도 onset이 되기 때문이다. 미디어 중에는 그보다 뚜렷한
+        // 근접 급증이나 등록 음높이 일치가 있어야 한다.
+        result.proximalEvidence =
+                (result.onsetRatio >= 2.6 && result.onsetRms >= 0.040f)
+                || (result.peakRatio >= 3.0 && result.maxRms >= 0.070f)
+                || (result.maxRms >= 0.13f && result.peakRatio >= 2.2);
+        boolean moderateProximity =
+                (result.onsetRatio >= 1.8 && result.onsetRms >= 0.020f)
+                || (result.peakRatio >= 1.8 && result.maxRms >= 0.045f);
+        boolean quietProximity =
+                (result.onsetRatio >= 1.8 && result.onsetRms >= 0.008f)
+                || (result.peakRatio >= 1.8 && result.maxRms >= 0.016f);
+        if (pitchMismatch) {
+            result.ownerEvidence = false;
+            result.evidenceReason = "pitchMismatch";
+        } else if (targetPitch > 0 && !result.pitchEvidence
+                && !result.proximalEvidence) {
+            // 등록 음높이가 있는데 일치 증거가 없으면, 아주 근접한
+            // 소리가 아닌 한 다른 사람/영상 목소리로 보고 막는다.
+            result.ownerEvidence = false;
+            result.evidenceReason = "pitchUnconfirmed";
+        } else if (mediaPlayingAtStart) {
+            result.ownerEvidence = result.proximalEvidence
+                    || (result.pitchEvidence && moderateProximity);
+            result.evidenceReason = result.ownerEvidence
+                    ? (result.proximalEvidence ? "proximalDuringMedia"
+                            : "pitchDuringMedia")
+                    : "weakDuringMedia";
+        } else {
+            result.ownerEvidence = result.proximalEvidence
+                    || quietProximity
+                    || result.pitchEvidence;
+            result.evidenceReason = result.ownerEvidence
+                    ? (result.pitchEvidence ? "pitch" : "proximal")
+                    : "weak";
         }
     }
 

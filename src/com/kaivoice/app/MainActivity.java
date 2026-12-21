@@ -183,6 +183,10 @@ public class MainActivity extends Activity {
     // 5.1: 같은 명령 중복 처리 방지 (최근 명령과 시각)
     private volatile String lastCommandNorm = "";
     private volatile long lastCommandAt = 0;
+    // 6.7: 실행 전에 들은 명령 말풍선을 한 번만 보여주기 위한 기록
+    private volatile String lastHeardBubbleNorm = "";
+    private volatile long lastHeardBubbleAt = 0;
+    private volatile long lastAmbientBubbleAt = 0;
     private final AtomicBoolean correcting = new AtomicBoolean(false);  // 4.8 후보 교정 중
     private volatile long lastMicUiAt = 0;
     private volatile int restartToken = 0;
@@ -209,28 +213,33 @@ public class MainActivity extends Activity {
     private volatile int transcribeFails = 0;
     private volatile long lastNotHeardBubbleAt = 0;
     private android.media.AudioFocusRequest audioFocusRequest;
-    // 6.2: 영상 속 대화 중에도 사용자 목소리를 잡기 위한 덕킹 포커스.
-    // 근접 음성이 잡히는 순간 AUDIOFOCUS_GAIN_TRANSIENT로 영상 소리를
-    // 덕킹/일시정지 수준으로 낮추고, 명령 처리 후 반환해 재생을 되돌린다.
-    private android.media.AudioFocusRequest listenFocusRequest;
-    private final AtomicBoolean listenDucking = new AtomicBoolean(false);
-    private volatile long listenDuckAt = 0;      // 6.4: 덕킹 요청 시각
-    private volatile String listenDuckReason = ""; // 6.4: 덕킹 이유
-    // 6.5: 덕킹만으로는 영상 소리에 목소리가 묻혀 명령이 안 잡혔다.
-    // 듣기 시작 시 미디어가 재생 중이면 미디어 키로 아예 일시정지하고
-    // 듣는다. 원래 재생 중이었는지 기록해, 명령이 일시정지/멈춤이면
-    // 멈춤을 유지하고, 다른 명령이거나 명령이 없으면 재생을 재개한다.
-    // 사용자가 원래 멈춰 둔 상태면 일시정지도 재개도 하지 않는다.
+    // 6.7 긴급 원칙: 지시 없으면 아무것도 하지 않는다.
+    // 듣기 시작 시점에는 미디어를 일시정지/덕킹하지 않는다. 근접 음성
+    // 증거가 확인된 onset에서만 한 번 일시정지하고, 명령 종류에 따라
+    // 자동 재개를 한 번만 하거나 아예 하지 않는다.
     private final AtomicBoolean mediaPausedForListen = new AtomicBoolean(false);
     private volatile boolean mediaWasPlayingBeforeListenPause = false;
     private volatile long mediaListenPausedAt = 0;
     private volatile String mediaListenPauseReason = "";
-    private volatile boolean mediaKeepPausedAfterCommand = false;
-    // 재개 직후 다음 듣기 세션이 곧바로 다시 일시정지하면 영상이
-    // 재생될 틈이 없다. 재개 후 잠깐은 덕킹만으로 듣고, 그 사이
-    // 근접 음성이 잡히면 그때 일시정지한다 (onset은 유예 예외).
-    private volatile long mediaPauseGraceUntil = 0;
-    private volatile boolean heardViaGemini = false;
+    private volatile boolean mediaSuppressAutoResume = false;
+
+    /** 음성 명령 실행 증거. 증거가 없으면 전사돼도 실행하지 않는다. */
+    private static class VoiceEvidence {
+        final boolean trusted;
+        final boolean mediaPlaying;
+        final String source;
+        final String reason;
+        VoiceEvidence(boolean trusted, boolean mediaPlaying,
+                      String source, String reason) {
+            this.trusted = trusted;
+            this.mediaPlaying = mediaPlaying;
+            this.source = source;
+            this.reason = reason;
+        }
+    }
+    private volatile VoiceEvidence pendingVoiceEvidence;
+    private volatile boolean recognizerMediaPlayingAtStart = false;
+    private volatile boolean recognizerVoiceGatePassedAtStart = false;
     private static boolean crashLoggerInstalled = false;
 
 
@@ -455,7 +464,12 @@ public class MainActivity extends Activity {
         } else {
             restartToken++;
             gateStop.set(true);
-            if (!running.get()) stopListeningOnly();
+            if (!running.get()) {
+                stopListeningOnly();
+                if (confirmLatch == null && !visionBusy.get()) {
+                    finishListenMedia("onPause");
+                }
+            }
             unmuteRecognizerBeep();
         }
         super.onPause();
@@ -467,6 +481,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(mediaPoll);
         gateStop.set(true);
         recorderStop.set(true);   // 6.0: 직접 녹음 중단
+        finishListenMedia("onDestroy");
         voiceMode.set(false);
         if (prefs != null) setVoiceModeOnPref(false);
         restartToken++;
@@ -795,6 +810,7 @@ public class MainActivity extends Activity {
                     if (voiceMode.get() && !running.get() && confirmLatch == null
                             && !listeningHalted() && !transcribing.get()) {
                         stopListeningOnly();
+                        finishListenMedia("settingsRestart");
                         restartListening(300);
                     }
                 });
@@ -1016,6 +1032,7 @@ public class MainActivity extends Activity {
                 () -> {
                     // 방식이 바뀌면 듣던 세션을 끊고 새 방식으로 다시 듣는다
                     stopListeningOnly();
+                    finishListenMedia("settingsRestart");
                     if (voiceMode.get() && !running.get() && !listeningHalted()) {
                         restartListening(400);
                     }
@@ -1027,6 +1044,7 @@ public class MainActivity extends Activity {
                     refreshDetectedLangView();
                     if (voiceMode.get() && !running.get()) {
                         stopListeningOnly();
+                        finishListenMedia("settingsRestart");
                         restartListening(400);
                     }
                 });
@@ -1539,6 +1557,7 @@ public class MainActivity extends Activity {
         boolean wasVoice = voiceMode.get();
         voiceMode.set(false);
         stopListeningOnly();
+        finishListenMedia("voiceEnroll");
         gateStop.set(false);
         final int seconds = 5;
         final long startedAt = System.currentTimeMillis();
@@ -1626,6 +1645,7 @@ public class MainActivity extends Activity {
                     boolean wasVoice = voiceMode.get();
                     voiceMode.set(false);
                     stopListeningOnly();
+                    finishListenMedia("voiceEnroll");
                     gateStop.set(false);
                     final int seconds = 5;
                     final long startedAt = System.currentTimeMillis();
@@ -1700,6 +1720,7 @@ public class MainActivity extends Activity {
         if (voiceMode.get() && !running.get()) {
             // 듣던 세션을 끊어야 새 언어가 바로 적용된다 (5.3)
             stopListeningOnly();
+            finishListenMedia("settingsRestart");
             restartListening(400);
         }
     }
@@ -1785,127 +1806,58 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
-    /** 근접 음성이 잡힌 순간 영상 소리를 낮춘다 (덕킹/일시정지) */
-    private void requestListenDuck() {
-        requestListenDuck("speechOnset");
-    }
-
     /**
-     * 6.4: 듣기 시작 시점에 미디어가 재생 중이면 즉시 덕킹한다.
-     * 예전에는 근접 음성 onset 뒤에만 덕킹해서, 영상 소리 때문에
-     * onset 자체가 잡히지 않으면 "일시정지"를 말해도 시작되지 않았다.
-     */
-    private void requestListenDuck(String reason) {
-        if (audioManager == null || listenDucking.get()) return;
-        listenDuckAt = System.currentTimeMillis();
-        listenDuckReason = reason;
-        try {
-            int res;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (listenFocusRequest == null) {
-                    listenFocusRequest = new android.media.AudioFocusRequest.Builder(
-                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                            .setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                    .build())
-                            .setOnAudioFocusChangeListener(change ->
-                                    DiagLog.log("audio", "duck focus change " + change))
-                            .build();
-                }
-                res = audioManager.requestAudioFocus(listenFocusRequest);
-            } else {
-                res = audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
-            }
-            boolean granted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-            listenDucking.set(granted);
-            DiagLog.log("audio", "덕킹 요청 reason=" + reason
-                    + " granted=" + granted
-                    + " mediaPlaying=" + otherMediaPlaying()
-                    + " sinceListenStartMs=" + (lastListenStartAt > 0
-                            ? listenDuckAt - lastListenStartAt : -1));
-        } catch (Exception e) {
-            DiagLog.log("audio", "덕킹 요청 실패: " + e.getMessage());
-        }
-    }
-
-    /**
-     * 6.5: 듣기 시작 시 미디어가 재생 중이면 덕킹이 아니라 미디어 키로
-     * 아예 일시정지한다. 원래 재생 중이었는지를 기록해 둔다.
-     * @return 실제로 일시정지했으면 true (원래 멈춰 있었으면 false)
+     * 6.7: 근접 음성 증거가 확인된 onset에서만 미디어를 일시정지한다.
+     * 듣기 시작, 무음, 영상 대사만으로는 절대 호출하지 않는다.
+     * 원래 멈춰 있던 미디어는 건드리지 않는다.
      */
     private boolean pauseMediaForListening(String reason) {
-        if (mediaPausedForListen.get()) return true;
-        long now = System.currentTimeMillis();
-        if (reason.startsWith("listenStart") && now < mediaPauseGraceUntil) {
-            DiagLog.log("media", "일시정지 유예 중이라 덕킹만 함 reason=" + reason
-                    + " graceRemainMs=" + (mediaPauseGraceUntil - now));
+        if (!"speechOnset".equals(reason)) {
+            DiagLog.log("media", "일시정지 차단 reason=" + reason
+                    + " (근접 음성 onset이 아님)");
             return false;
         }
+        if (mediaPausedForListen.get()) return true;
         boolean playing = otherMediaPlaying();
         mediaWasPlayingBeforeListenPause = playing;
         if (!playing) {
-            DiagLog.log("media", "듣기 시작 일시정지 안 함 reason=" + reason
-                    + " wasPlaying=false (원래 멈춤/재생 아님, 재개도 안 함)");
+            DiagLog.log("media", "onset 일시정지 안 함 wasPlaying=false");
             return false;
         }
-        mediaKeepPausedAfterCommand = false;
+        mediaSuppressAutoResume = false;
         MediaControl.send(this, MediaControl.PAUSE);
         mediaPausedForListen.set(true);
-        mediaListenPausedAt = now;
+        mediaListenPausedAt = System.currentTimeMillis();
         mediaListenPauseReason = reason;
-        DiagLog.log("media", "듣기 위해 미디어 일시정지 reason=" + reason
-                + " wasPlaying=true");
+        DiagLog.log("media", "근접 음성 onset으로 미디어 일시정지 wasPlaying=true");
         return true;
     }
 
     /**
-     * 6.5: 듣기를 위해 일시정지했던 미디어를 정리한다.
-     * 명령이 일시정지/멈춤이면 멈춤을 유지하고, 다른 명령이거나
-     * 명령이 없으면 원래 재생 중이었을 때만 재생을 재개한다.
+     * 6.7: onset에서 일시정지한 미디어를 정확히 한 번만 정리한다.
+     * 일시정지/재생/다음/이전 명령이나 다른 앱으로 이동하는 명령은
+     * 자동 재개를 하지 않는다. 그 외에는 원래 재생 중이었을 때만
+     * 한 번 재개한다.
      */
-    private void finishMediaPauseForListening(String reason) {
+    private void finishListenMedia(String reason) {
         if (!mediaPausedForListen.getAndSet(false)) return;
         boolean wasPlaying = mediaWasPlayingBeforeListenPause;
-        boolean keepPaused = mediaKeepPausedAfterCommand;
+        boolean suppress = mediaSuppressAutoResume;
         mediaWasPlayingBeforeListenPause = false;
-        mediaKeepPausedAfterCommand = false;
+        mediaSuppressAutoResume = false;
         long heldMs = mediaListenPausedAt > 0
                 ? System.currentTimeMillis() - mediaListenPausedAt : -1;
-        if (keepPaused || !wasPlaying) {
-            DiagLog.log("media", "미디어 멈춤 유지 reason=" + reason
+        if (suppress || !wasPlaying) {
+            DiagLog.log("media", "자동 재개 안 함 reason=" + reason
                     + " pauseReason=" + mediaListenPauseReason
                     + " wasPlaying=" + wasPlaying
-                    + " keepPaused=" + keepPaused + " heldMs=" + heldMs);
+                    + " suppress=" + suppress + " heldMs=" + heldMs);
             return;
         }
         MediaControl.send(this, MediaControl.PLAY);
-        mediaPauseGraceUntil = System.currentTimeMillis() + 15000;
-        DiagLog.log("media", "미디어 재생 재개 reason=" + reason
+        DiagLog.log("media", "미디어 재생 재개 1회 reason=" + reason
                 + " pauseReason=" + mediaListenPauseReason
-                + " wasPlaying=true heldMs=" + heldMs
-                + " graceMs=15000");
-    }
-
-    /** 6.2: 명령 처리 후 포커스를 반환해 영상 재생을 되돌린다 */
-    private void abandonListenDuck(String reason) {
-        // 6.5: 덕킹 반환과 함께, 듣기를 위해 일시정지한 미디어도
-        // 명령 종류에 따라 멈춤 유지/재생 재개로 정리한다.
-        // 덕킹이 걸리지 않았어도 일시정지 정리는 반드시 한다.
-        finishMediaPauseForListening(reason);
-        if (audioManager == null || !listenDucking.getAndSet(false)) return;
-        try {
-            if (Build.VERSION.SDK_INT >= 26 && listenFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(listenFocusRequest);
-            } else {
-                audioManager.abandonAudioFocus(null);
-            }
-            DiagLog.log("audio", "덕킹 반환 reason=" + reason
-                    + " duckReason=" + listenDuckReason
-                    + " heldMs=" + (listenDuckAt > 0
-                            ? System.currentTimeMillis() - listenDuckAt : -1));
-        } catch (Exception ignored) { }
+                + " heldMs=" + heldMs);
     }
 
     private void ttsFinished() {
@@ -1988,7 +1940,9 @@ public class MainActivity extends Activity {
     }
 
     private void muteRecognizerBeep(long restoreAfterMs) {
-        muteStreams(new int[]{AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM,
+        // 6.7: 영상·음악 스트림은 음소거하지 않는다. 폴백 인식기 세션이
+        // 반복될 때 영상 소리가 스스로 끊겼다 이어지는 것처럼 들릴 수 있다.
+        muteStreams(new int[]{AudioManager.STREAM_SYSTEM,
                 AudioManager.STREAM_NOTIFICATION});
         ui.removeCallbacks(unmuteRunnable);
         ui.postDelayed(unmuteRunnable, restoreAfterMs);
@@ -2225,6 +2179,7 @@ public class MainActivity extends Activity {
         voiceGatePassed.set(false);
         gateStop.set(true);
         stopListeningOnly();
+        finishListenMedia("stopVoiceMode");
         unmuteRecognizerBeep();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setEq(EqualizerView.OFF);   // 빨개지며 꺼짐 (5.3)
@@ -2236,7 +2191,8 @@ public class MainActivity extends Activity {
         listening.set(false);
         asrSessionActive.set(false);
         recorderStop.set(true);   // 6.0: 직접 녹음 중이면 즉시 중단
-        abandonListenDuck("stopListening");   // 6.2: 영상 소리 복원
+        // 6.7: 여기서 미디어를 재개하지 않는다. 명령 종류가 정해진
+        // 종료 지점에서 finishListenMedia를 한 번만 호출한다.
         setEq(EqualizerView.IDLE);
         ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
     }
@@ -2342,18 +2298,18 @@ public class MainActivity extends Activity {
             checkMediaGuard();
             return;
         }
-        if (!ownVoiceOnly() && confirmLatch == null && guardVoice()
-                && enrolledPitch() > 0 && !voiceGatePassed.get()) {
-            doVoiceGate();                  // 내 목소리 확인 관문 (구 방식)
+        recognizerMediaPlayingAtStart = otherMediaPlaying();
+        recognizerVoiceGatePassedAtStart = voiceGatePassed.get();
+        if (confirmLatch == null && enrolledPitch() > 0
+                && !voiceGatePassed.get()
+                && ((!ownVoiceOnly() && guardVoice())
+                    || recognizerMediaPlayingAtStart)) {
+            // 폴백 인식기는 원본 음량 증거가 약하다. 미디어 재생 중에는
+            // 등록 음높이 관문을 통과한 경우에만 실행 증거로 인정한다.
+            doVoiceGate();
             return;
         }
-        // 6.5: 폴백 인식기도 듣기 시작 시점에 미디어를 아예 일시정지한다.
-        // 재개 직후 유예 중이면 덕킹만 하고, 근접 음성이 잡히면 그때 멈춘다.
-        final boolean mediaPausedAtStart = otherMediaPlaying()
-                && pauseMediaForListening("listenStart-recognizer");
-        if (!mediaPausedAtStart && otherMediaPlaying()) {
-            requestListenDuck("listenStart-recognizer-grace");
-        }
+        // 6.7: 듣기 시작 시점에는 미디어를 일시정지/덕킹하지 않는다.
         if (recognizer == null) {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
@@ -2387,7 +2343,8 @@ public class MainActivity extends Activity {
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제
                 }
                 @Override public void onError(int error) {
-                    abandonListenDuck("recognizerError");
+                    voiceGatePassed.set(false);
+                    finishListenMedia("recognizerError");
                     noteMicSessionEnd("error:" + error);
                     asrSessionActive.set(false);
                     DiagLog.log("asr", "onError code=" + error
@@ -2467,19 +2424,6 @@ public class MainActivity extends Activity {
                     onSilentFail();
                 }
                 @Override public void onResults(Bundle results) {
-                    // 미디어 명령이면 키 전송 뒤에 반환한다 (재생 복귀 경합 방지, 6.4)
-                    ArrayList<String> earlyTexts = results.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION);
-                    boolean earlyMedia = false;
-                    if (earlyTexts != null) {
-                        for (String tx : earlyTexts) {
-                            if (MediaControl.parse(tx) != MediaControl.NONE) {
-                                earlyMedia = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!earlyMedia) abandonListenDuck("recognizerResults");
                     noteVoiceActivity("results", sessionMaxRms);
                     noteMicSessionEnd("results");
                     busyFails = 0;
@@ -2491,6 +2435,8 @@ public class MainActivity extends Activity {
                     ArrayList<String> texts = results.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     if (texts == null || texts.isEmpty()) {
+                        voiceGatePassed.set(false);
+                        finishListenMedia("recognizerEmpty");
                         if (confirmLatch != null) restartListeningForConfirm();
                         else onSilentFail();
                         return;
@@ -2498,7 +2444,25 @@ public class MainActivity extends Activity {
                     float[] scores = results.getFloatArray(
                             SpeechRecognizer.CONFIDENCE_SCORES);
                     noteDetectedLanguage(results);   // 4.9 감지 언어 표시
-                    heardViaGemini = false;
+                    float bestScore = -1f;
+                    if (scores != null) {
+                        for (float score : scores) bestScore = Math.max(bestScore, score);
+                    }
+                    boolean mediaPlaying = recognizerMediaPlayingAtStart
+                            || otherMediaPlaying();
+                    boolean trusted = recognizerVoiceGatePassedAtStart
+                            || (!mediaPlaying && sessionSpeechBegan
+                                && bestScore >= 0.60f);
+                    pendingVoiceEvidence = new VoiceEvidence(trusted, mediaPlaying,
+                            "recognizer",
+                            recognizerVoiceGatePassedAtStart ? "voiceGate"
+                                    : (trusted ? "quietRecognizer"
+                                            : "weakRecognizerDuringMedia"));
+                    DiagLog.log("voice", "폴백 실행 증거 trusted=" + trusted
+                            + " mediaPlaying=" + mediaPlaying
+                            + " bestScore=" + bestScore
+                            + " speechBegan=" + sessionSpeechBegan
+                            + " partial=" + sessionPartialSeen);
                     handleHeardCandidates(texts, scores);
                 }
                 @Override public void onLanguageDetection(Bundle p) {
@@ -2616,19 +2580,7 @@ public class MainActivity extends Activity {
             }
         }
         };
-        if (mediaPausedAtStart) {
-            // 6.5: 일시정지 후 300ms 기다려 영상 소리 잔향을 없앤 뒤 듣는다.
-            DiagLog.log("media", "일시정지 후 300ms 대기 뒤 인식 시작");
-            ui.postDelayed(() -> {
-                if (listening.get() && asrSessionActive.get() && recognizer != null) {
-                    startRecognizer.run();
-                } else {
-                    abandonListenDuck("recognizerStartCancelled");
-                }
-            }, 300);
-        } else {
-            startRecognizer.run();
-        }
+        startRecognizer.run();
     }
 
     /**
@@ -2646,8 +2598,8 @@ public class MainActivity extends Activity {
             ui.postDelayed(this::maybeResumeListening, 500);
             return;
         }
-        // 6.2: 영상 속 대화 중이어도 듣기를 멈추지 않는다. 배경 대사는
-        // VAD 기준선에 흡수되고, 사용자 근접 음성이 잡히면 덕킹한다.
+        // 6.7: 영상 속 대화 중이어도 듣기는 하되, 듣기 시작만으로
+        // 미디어를 멈추거나 명령을 실행하지 않는다.
         final String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
             // 키가 없으면 전사할 수 없다. 분명히 안내하고 멈춘다.
@@ -2671,23 +2623,13 @@ public class MainActivity extends Activity {
         recorderStop.set(false);
         lastListenStartAt = System.currentTimeMillis();
         asrRestartCount++;
-        // 6.5 핵심: 미디어 재생 중이면 덕킹이 아니라 아예 일시정지하고
-        // 듣는다. 덕킹만으로는 영상 소리에 목소리가 묻혀 onset 자체가
-        // 잡히지 않았다. 재개 직후 유예 중이면 덕킹만 한다.
-        boolean mediaPlayingAtStart = otherMediaPlaying();
-        final boolean mediaPausedAtStart = mediaPlayingAtStart
-                && pauseMediaForListening("listenStart-mediaPlaying");
-        if (mediaPlayingAtStart && !mediaPausedAtStart) {
-            requestListenDuck("listenStart-mediaPlaying-grace");
-        }
-        final boolean quietAtStart = mediaPausedAtStart || listenDucking.get();
+        // 6.7 핵심: 미디어 재생 중이어도 듣기 시작 시점에는 일시정지/
+        // 덕킹하지 않는다. 근접 음성 증거가 있는 onset에서만 멈춘다.
+        final boolean mediaPlayingAtStart = otherMediaPlaying();
         DiagLog.log("rec", "listenOnceGemini #" + asrRestartCount
                 + " lang=" + Lang.effectiveTag(langTag())
                 + " fg=" + foreground.get() + " confirm=" + confirming
                 + " mediaPlaying=" + mediaPlayingAtStart
-                + " mediaPausedAtStart=" + mediaPausedAtStart
-                + " quietAtStart=" + quietAtStart
-                + " duckReason=" + listenDuckReason
                 + " ownVoiceOnly=" + ownVoiceOnly()
                 + " enrolledPitch=" + Math.round(enrolledPitch())
                 + " 무음연속=" + silentFails);
@@ -2698,11 +2640,6 @@ public class MainActivity extends Activity {
         final long maxMs = confirming ? 6000 : 15000;
         final long silenceMs = confirming ? 900 : 1200;
         new Thread(() -> {
-            if (mediaPausedAtStart) {
-                // 6.5: 일시정지 후 300ms 기다려 영상 소리 잔향을 없앤 뒤 녹음한다.
-                DiagLog.log("media", "일시정지 후 300ms 대기 뒤 녹음 시작");
-                try { Thread.sleep(300); } catch (InterruptedException ignored) { }
-            }
             GeminiRecorder.Result r = GeminiRecorder.recordUtterance(
                     recorderStop, waitMs, maxMs, silenceMs,
                     activeTargetPitch(),
@@ -2717,14 +2654,8 @@ public class MainActivity extends Activity {
                         }
                         setEqLevel01(level, rms);
                     },
-                    () -> {
-                        // 유예 중이거나 듣기 도중 미디어가 시작됐으면
-                        // 근접 음성이 잡힌 순간 아예 일시정지한다.
-                        if (!pauseMediaForListening("speechOnset")) {
-                            requestListenDuck("speechOnset");
-                        }
-                    },
-                    ownVoiceOnly(), quietAtStart);
+                    () -> pauseMediaForListening("speechOnset"),
+                    ownVoiceOnly(), mediaPlayingAtStart);
             listening.set(false);
             asrSessionActive.set(false);
             handleRecordedUtterance(apiKey, r, confirming);
@@ -2742,19 +2673,22 @@ public class MainActivity extends Activity {
                 + " onsetRms=" + String.format(Locale.US, "%.4f", r.onsetRms)
                 + " onsetDetected=" + r.onsetDetected
                 + " onsetWaitMs=" + r.onsetWaitMs
-                + " mediaPausedAtStart=" + r.mediaPausedAtStart
-                + " ducking=" + listenDucking.get()
-                + " duckReason=" + listenDuckReason
-                + " duckHeldMs=" + (listenDuckAt > 0
-                        ? System.currentTimeMillis() - listenDuckAt : -1)
+                + " mediaPlayingAtStart=" + r.mediaPlayingAtStart
+                + " ownerEvidence=" + r.ownerEvidence
+                + " proximalEvidence=" + r.proximalEvidence
+                + " pitchEvidence=" + r.pitchEvidence
+                + " onsetRatio=" + String.format(Locale.US, "%.2f", r.onsetRatio)
+                + " peakRatio=" + String.format(Locale.US, "%.2f", r.peakRatio)
+                + " evidenceReason=" + r.evidenceReason
+                + " mediaPausedForListen=" + mediaPausedForListen.get()
                 + " confirm=" + confirming);
         if (r.error == GeminiRecorder.STOPPED) {
-            abandonListenDuck("stopped");
+            finishListenMedia("stopped");
             setEq(EqualizerView.IDLE);
             return;
         }
         if (r.error == GeminiRecorder.MIC_ERROR) {
-            abandonListenDuck("micError");
+            finishListenMedia("micError");
             // 마이크 소리가 전혀 안 들어옴: 권한/충돌 안내를 분명히 보여준다
             boolean permissionGranted = checkSelfPermission(
                     Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
@@ -2785,7 +2719,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (r.error == GeminiRecorder.NO_SPEECH || r.wav == null) {
-            abandonListenDuck("noSpeech");
+            finishListenMedia("noSpeech");
             // 말이 없었으면 API를 부르지 않고 조용히 다시 대기한다
             setEq(EqualizerView.IDLE);
             if (confirmLatch != null) restartListeningForConfirm();
@@ -2794,29 +2728,44 @@ public class MainActivity extends Activity {
         }
         busyFails = 0;
         noteVoiceActivity("rec-speech", sessionMaxRms);
-        // 6.3: 등록 음높이는 내 목소리만 듣기가 켜져 있으면 자동 적용한다.
-        // 다만 음높이는 우선순위 증거로만 쓰고, 시끄러운 곳에서 추정이
-        // 흔들렸다는 이유만으로 본인 명령을 버리지 않는다. 전사 프롬프트가
-        // 가장 가깝고 또렷한 주인 목소리를 골라 다른 소리를 무시한다.
-        // 엄격한 음높이 차단은 내 목소리 모드를 끄고 구 확인 스위치를
-        // 켠 경우에만 유지한다.
         if (enrolledPitch() > 0 && r.pitch > 0) {
             double diff = VoicePrint.semitoneDiff(enrolledPitch(), r.pitch);
-            DiagLog.log("voice", "발화 음높이 우선순위 pitch=" + Math.round(r.pitch)
+            DiagLog.log("voice", "발화 음높이 증거 pitch=" + Math.round(r.pitch)
                     + " enrolled=" + Math.round(enrolledPitch())
                     + " diffSemitones=" + String.format(Locale.US, "%.1f", diff)
                     + " matchedFrames=" + r.matchedPitchFrames
                     + " validFrames=" + r.validPitchFrames
-                    + " ownVoiceOnly=" + ownVoiceOnly());
-            if (!ownVoiceOnly() && !confirming && guardVoice()
-                    && !VoicePrint.matches(enrolledPitch(), r.pitch) && diff > 6.0) {
-                abandonListenDuck("voiceMismatch");
-                appendLog("🚫 " + t("voice_mismatch"));
-                addBubble(t("voice_mismatch"), false);
-                setEq(EqualizerView.WARN);
-                restartListening(800);
-                return;
+                    + " ownerEvidence=" + r.ownerEvidence
+                    + " evidenceReason=" + r.evidenceReason);
+        }
+        if (!r.mediaPlayingAtStart && !mediaPausedForListen.get()
+                && otherMediaPlaying()
+                && !r.proximalEvidence && !r.pitchEvidence) {
+            // 듣는 도중 영상이 시작된 경우도 미디어 중 증거 기준을 적용한다.
+            r.ownerEvidence = false;
+            r.evidenceReason = "mediaStartedWeak";
+        }
+        // 6.7 실행 게이트: 근접 음량 급증/등록 음높이 증거가 없으면
+        // 전사 API도 부르지 않고 아무것도 실행하지 않는다. 영상 대사나
+        // 주변 대화가 앱 열기·재생/정지로 이어지는 경로를 여기서 끊는다.
+        if (!r.ownerEvidence) {
+            finishListenMedia("weakOwnerEvidence");
+            setEq(EqualizerView.IDLE);
+            setStatus(t("ambient_ignored"));
+            appendLog("🔇 " + t("ambient_ignored")
+                    + " (" + r.evidenceReason + ")");
+            DiagLog.log("voice", "실행 차단: 주인 목소리 증거 약함 reason="
+                    + r.evidenceReason + " mediaPlaying=" + r.mediaPlayingAtStart
+                    + " onsetRatio=" + String.format(Locale.US, "%.2f", r.onsetRatio)
+                    + " peakRatio=" + String.format(Locale.US, "%.2f", r.peakRatio));
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastAmbientBubbleAt > 20000) {
+                lastAmbientBubbleAt = nowMs;
+                addBubble(t("ambient_ignored"), false);
             }
+            if (confirmLatch != null) restartListeningForConfirm();
+            else restartListening(800);
+            return;
         }
         // 전사 중: 파란 라이트(THINKING)로 작동 중임을 보여준다
         transcribing.set(true);
@@ -2827,38 +2776,32 @@ public class MainActivity extends Activity {
             String text = null;
             String errorMsg = null;
             try {
-                double pitchDiff = (enrolledPitch() > 0 && r.pitch > 0)
-                        ? VoicePrint.semitoneDiff(enrolledPitch(), r.pitch) : -1;
-                boolean ownerEvidence = ownVoiceOnly()
-                        && (r.matchedPitchFrames >= 2
-                            || (pitchDiff >= 0 && pitchDiff <= 6.0)
-                            || r.onsetRms >= Math.max(0.09f, r.baselineRms * 2.4f));
                 text = GeminiClient.transcribe(apiKey, wav,
                         Lang.englishNameFor(langTag()),
                         Lang.isExplicit(langTag()), confirming,
-                        ownVoiceOnly(), enrolledPitch(), ownerEvidence);
+                        ownVoiceOnly(), enrolledPitch(), r.ownerEvidence);
             } catch (Exception e) {
                 errorMsg = e.getMessage() != null ? e.getMessage() : t("recog_error");
             }
             transcribing.set(false);
             // 전사하는 동안 사용자가 멈췄으면(팝업 끄기/종료) 실행하지 않는다
             if (confirming && confirmLatch == null) {
-                abandonListenDuck("confirmDone");
+                finishListenMedia("confirmDone");
                 DiagLog.log("rec", "확인 전사 도착했지만 확인이 이미 끝나 버림");
                 return;
             }
             if (!confirming && (listeningHalted() || !voiceMode.get())) {
-                abandonListenDuck("halted");
+                finishListenMedia("halted");
                 DiagLog.log("rec", "전사 도착했지만 듣기가 멈춰 있어 실행 안 함");
                 addBubble(t("popup_off"), false);
                 return;
             }
             DiagLog.log("rec", "전사 결과 confirm=" + confirming
-                    + " ducking=" + listenDucking.get()
+                    + " ownerEvidence=" + r.ownerEvidence
                     + " text=" + (text == null ? "(오류)" : text)
                     + (errorMsg != null ? " error=" + errorMsg : ""));
             if (errorMsg != null) {
-                abandonListenDuck("transcribeError");
+                finishListenMedia("transcribeError");
                 transcribeFails++;
                 setEq(EqualizerView.WARN);
                 setStatus(errorMsg);
@@ -2882,7 +2825,7 @@ public class MainActivity extends Activity {
             }
             transcribeFails = 0;
             if (text == null || text.trim().isEmpty()) {
-                abandonListenDuck("noCommand");   // 영상 대사뿐이면 재생 복귀
+                finishListenMedia("noCommand");   // 영상 대사뿐이면 한 번만 재생 복귀
                 // 소리는 있었지만 명령으로 들리지 않음.
                 // 영상 소리 중이면 조용히 다시 듣고, 말풍선은 너무 자주 띄우지 않는다
                 // (주변 대화/TV 소리마다 말풍선이 반복되는 것 방지).
@@ -2906,21 +2849,12 @@ public class MainActivity extends Activity {
                         String.format(Locale.getDefault(), t("partial_heard"), heard));
             });
             setEq(EqualizerView.IDLE);
-            // 기존 명령 실행 경로에 그대로 투입 (확인/미디어/종료/위험 확인 포함).
-            // 전사 결과는 한 줄이므로 후보 교정은 다시 하지 않는다.
             ArrayList<String> texts = new ArrayList<>();
             texts.add(heard);
-            heardViaGemini = true;   // 6.2: 영상 중에도 명령 실행 허용 표시
-            int immediateMedia = MediaControl.parse(heard);
-            if (immediateMedia != MediaControl.NONE) {
-                // 6.4: 일시정지/재생/다음은 전사에서 즉시 로컬 실행한다.
-                // 덕킹은 미디어 키를 보낸 뒤 handleMediaCommand에서 반환해,
-                // 포커스 반환으로 영상이 먼저 되살아나는 경합을 막는다.
-                DiagLog.log("media", "전사 즉시 로컬 실행 cmd=" + immediateMedia
-                        + " text=" + heard + " ducking=" + listenDucking.get());
-            } else {
-                abandonListenDuck("command");   // 명령 처리 시작, 영상 재생 복귀
-            }
+            pendingVoiceEvidence = new VoiceEvidence(r.ownerEvidence,
+                    r.mediaPlayingAtStart, "geminiRecorder", r.evidenceReason);
+            // 6.7: 여기서 미디어를 재개하지 않는다. handleHeardCandidates가
+            // 증거·명확한 지시·명령 종류를 확인한 뒤 한 번만 정리한다.
             ui.post(() -> handleHeardCandidates(texts, null));
         }).start();
     }
@@ -2963,22 +2897,25 @@ public class MainActivity extends Activity {
                     + " agc=" + r.gainControl + " error=" + r.error);
             gateRecording.set(false);
             if (!voiceMode.get() || running.get()) return;
-            if (pitch > 0 && (VoicePrint.matches(enrolledPitch(), pitch) || diff <= 6.0)) {
+            boolean pitchEvidence = r.matchedFrames >= 2
+                    || (pitch > 0 && diff <= 4.0 && r.matchedFrames >= 1);
+            if (pitchEvidence) {
                 silentFails = 0;
                 lastVoiceActivityAt = System.currentTimeMillis();
                 voiceGatePassed.set(true);
                 setStatus(t("voice_match"));
                 ui.post(this::listenOnce);
-            } else if (pitch <= 0 && (r.loudFrames > 0 || r.maxRms >= 0.01f)) {
-                // 시끄러워서 음높이를 못 잡은 경우까지 막으면 지시가 실행되지
-                // 않는다. 소리는 들어왔으니 인식기로 넘기고, 명령 후보와
-                // AI 교정으로 판단하게 한다.
-                silentFails = 0;
-                lastVoiceActivityAt = System.currentTimeMillis();
-                voiceGatePassed.set(true);
-                setStatus(t("noisy_gate_pass"));
-                appendLog("🎙 " + t("noisy_gate_pass"));
-                ui.post(this::listenOnce);
+            } else if (pitch > 0 || r.maxRms >= 0.01f) {
+                // 6.7: 크게 들렸다는 이유만으로 관문을 통과시키지 않는다.
+                // 영상 대사도 크게 들릴 수 있기 때문이다.
+                appendLog("🚫 " + t("ambient_ignored"));
+                setStatus(t("ambient_ignored"));
+                long nowMs = System.currentTimeMillis();
+                if (nowMs - lastAmbientBubbleAt > 20000) {
+                    lastAmbientBubbleAt = nowMs;
+                    addBubble(t("ambient_ignored"), false);
+                }
+                ui.post(this::onSilentFail);
             } else if (pitch > 0) {
                 appendLog("🚫 " + t("voice_mismatch"));
                 addBubble(t("voice_mismatch"), false);
@@ -3003,19 +2940,182 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    /** 들은 말 처리: 후보 중 가장 좋은 것 선택 -> 확인 답변/종료/잡음/일반 명령 */
+
+    private boolean containsAnyLower(String text, String... words) {
+        String x = text == null ? "" : text.toLowerCase(Locale.ROOT);
+        for (String word : words) if (x.contains(word)) return true;
+        return false;
+    }
+
+    /**
+     * 6.7: 앱 열기 같은 큰 동작은 명확한 지시 문장일 때만 실행한다.
+     * 앱 이름 언급, 영상 대사, 주변 대화만으로는 실행하지 않는다.
+     */
+    private boolean isExplicitVoiceCommand(String text) {
+        if (text == null) return false;
+        String x = text.trim().toLowerCase(Locale.ROOT);
+        String compact = x.replaceAll("[\\s\\p{Punct}]+", "");
+        if (compact.isEmpty() || compact.length() > 160) return false;
+        if (containsAnyLower(x, "라고 말", "라고 했", "대사", "자막",
+                "영상에서 말", "he said", "she said", "the video says")) {
+            return false;
+        }
+        if (MediaControl.parse(text) != MediaControl.NONE) return true;
+        if (Lang.isStopWord(text)) return true;
+        if (isPureScrollGoal(text)) return true;
+        if (containsAnyLower(x,
+                "이 사진 어때", "사진 어때", "이 가게 맛집", "맛집이야",
+                "화면 보고", "이 화면 어때", "지금 화면 어때",
+                "감성적으로 해줘", "감성적으로 편집", "감성적으로 바꿔줘",
+                "포토샵해줘", "인스타그램에 올리고 싶", "인스타에 올리고 싶")) {
+            return true;
+        }
+        if (containsAnyLower(compact,
+                "열어줘", "열어주세요", "열어라", "켜줘", "켜주세요",
+                "꺼줘", "꺼주세요", "검색해", "찾아줘", "찾아주세요",
+                "보여줘", "보여주세요", "알려줘", "알려주세요",
+                "눌러줘", "눌러주세요", "실행해", "실행해줘",
+                "보내줘", "보내주세요", "전화해", "전화해줘",
+                "찍어줘", "찍어주세요", "편집해", "편집해줘",
+                "올려줘", "올려주세요", "내려줘", "내려주세요",
+                "이동해", "들어가줘", "확인해줘", "설명해줘",
+                "분석해줘", "키워줘", "줄여줘", "바꿔줘", "걸어줘",
+                "맞춰줘", "시작해줘", "멈춰줘", "그만해줘",
+                "스크롤해줘")) {
+            return true;
+        }
+        if (containsAnyLower(x,
+                "please open", "please search", "please play", "please pause",
+                "please show", "please call", "please send", "please turn",
+                "please scroll", "please take", "please edit", "please post",
+                "can you open", "can you search", "can you show",
+                "could you open", "could you search", "could you show")) {
+            return true;
+        }
+        String[] englishImperatives = {"open ", "search ", "play ", "pause ",
+                "show ", "call ", "send ", "turn on ", "turn off ",
+                "scroll ", "take ", "edit ", "post ", "launch "};
+        for (String word : englishImperatives) {
+            if (x.startsWith(word)) return true;
+        }
+        return containsAnyLower(x,
+                "開いて", "検索して", "見せて", "教えて", "撮って",
+                "編集して", "ください", "打开", "搜索", "给我看",
+                "告诉我", "拍一下", "编辑", "请打开", "请搜索",
+                "abre ", "busca ", "reproduce ", "muestra ",
+                "ouvre ", "cherche ", "montre ", "öffne ", "suche ",
+                "zeige ", "ဖွင့်ပါ", "ရှာပါ", "ပြပါ", "ပြောပါ");
+    }
+
+    private boolean hasOpenInstruction(String goal) {
+        return containsAnyLower(goal,
+                "열어", "켜줘", "켜주세요", "실행해", "들어가",
+                "open", "launch", "開いて", "打开", "abre", "ouvre",
+                "öffne", "ဖွင့်", "설정", "settings", "設定", "设置");
+    }
+
+    private boolean hasMediaInstruction(String goal) {
+        return MediaControl.parse(goal) != MediaControl.NONE
+                || containsAnyLower(goal, "재생", "일시정지", "멈춰",
+                        "다음 곡", "이전 곡", "play", "pause", "next track",
+                        "previous track", "再生", "一時停止", "播放", "暂停");
+    }
+
+    private boolean hasSystemNavigationInstruction(String goal, String type) {
+        if ("home".equals(type)) {
+            return containsAnyLower(goal, "홈", "home", "ホーム", "主页");
+        }
+        if ("recents".equals(type)) {
+            return containsAnyLower(goal, "최근 앱", "recents", "recent apps",
+                    "最近", "最近应用");
+        }
+        if ("notifications".equals(type)) {
+            return containsAnyLower(goal, "알림", "notification", "通知");
+        }
+        if ("quick_settings".equals(type)) {
+            return containsAnyLower(goal, "빠른 설정", "quick settings",
+                    "クイック設定", "快速设置", "와이파이", "블루투스",
+                    "밝기", "볼륨", "wifi", "bluetooth", "brightness", "volume");
+        }
+        if ("lock".equals(type)) {
+            return containsAnyLower(goal, "잠가", "잠금", "lock", "ロック", "锁定");
+        }
+        return true;
+    }
+
+    /** 실행 전에 들은 명령을 말풍선으로 한 번만 보여준다 (6.7). */
+    private void showHeardBubbleOnce(String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        String norm = normalizeCommand(text);
+        long now = System.currentTimeMillis();
+        if (norm.equals(lastHeardBubbleNorm) && now - lastHeardBubbleAt < 8000) {
+            return;
+        }
+        lastHeardBubbleNorm = norm;
+        lastHeardBubbleAt = now;
+        addBubble(text.trim(), true);
+    }
+
+    private void blockHeardCommand(String text, String message, String reason) {
+        finishListenMedia(reason);
+        voiceGatePassed.set(false);
+        setEq(EqualizerView.IDLE);
+        setStatus(message);
+        appendLog("🚫 " + message);
+        DiagLog.log("voice", "실행 차단 reason=" + reason + " text=" + text);
+        long now = System.currentTimeMillis();
+        if (now - lastAmbientBubbleAt > 10000) {
+            lastAmbientBubbleAt = now;
+            addBubble(message, false);
+        }
+        if (voiceMode.get() && !running.get() && !listeningHalted()) {
+            restartListening(900);
+        }
+    }
+
+    /** 확인 대답은 정확한 예/아니오만 인정한다. "예쁜", "그래도"는 아니다. */
+    private Boolean parseConfirmAnswer(String text) {
+        if (text == null) return null;
+        String compact = text.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", "");
+        String[] no = {"아니오", "아니", "취소", "하지마", "하지마세요",
+                "no", "nope", "いいえ", "やめて", "否", "不", "不要",
+                "non", "nein", "нет", "नहीं", "لا", "không", "tidak",
+                "ไม่", "မဟုတ်ဘူး", "hindi", "hayır", "nee", "nie",
+                "ні", "না", "نہیں", "نه"};
+        for (String word : no) if (compact.equals(word)) return Boolean.FALSE;
+        String[] yes = {"예", "네", "응", "그래", "실행", "실행해",
+                "실행해줘", "해줘", "yes", "yeah", "ok", "okay",
+                "はい", "うん", "是", "好", "可以", "sí", "si", "oui",
+                "ja", "да", "हाँ", "نعم", "có", "ya", "ใช่",
+                "ဟုတ်ကဲ့", "oo", "evet", "sì", "tak", "так",
+                "হ্যাঁ", "ہاں", "بله"};
+        for (String word : yes) if (compact.equals(word)) return Boolean.TRUE;
+        return null;
+    }
+
+    /** 들은 말 처리: 증거와 명확한 지시를 확인한 뒤에만 실행한다 (6.7). */
     private void handleHeardCandidates(ArrayList<String> rawTexts, float[] rawScores) {
-        // 6.2: Gemini 전사는 배경 영상 대사를 이미 걸러낸 결과라,
-        // 영상 재생 중이어도 사용자 명령으로 실행한다.
-        final boolean viaGemini = heardViaGemini;
-        heardViaGemini = false;
-        // 5.1: 이미 명령을 실행/교정 중이면 같은 인식 결과가 또 들어와도 중복 처리하지 않는다
+        final VoiceEvidence evidence = pendingVoiceEvidence;
+        pendingVoiceEvidence = null;
+        // 이미 실행 중이면 새 명령을 겹쳐 실행하지 않는다. 단, 증거 있는
+        // 명시적 일시정지는 영상만 멈추고 다른 동작은 하지 않는다.
         if ((running.get() || correcting.get()) && confirmLatch == null) {
-            if (rawTexts != null && !rawTexts.isEmpty()
-                    && MediaControl.parse(rawTexts.get(0)) == MediaControl.PAUSE) {
-                mediaKeepPausedAfterCommand = mediaPausedForListen.get();
+            String first = rawTexts != null && !rawTexts.isEmpty()
+                    ? rawTexts.get(0) : "";
+            if (evidence != null && evidence.trusted
+                    && MediaControl.parse(first) == MediaControl.PAUSE
+                    && !isDuplicateCommand(first)) {
+                voiceGatePassed.set(false);
+                showHeardBubbleOnce(first);
+                mediaSuppressAutoResume = mediaPausedForListen.get();
+                MediaControl.send(this, MediaControl.PAUSE);
+                finishListenMedia("pauseWhileRunning");
+                addBubble("일시정지했어요.", false);
+                return;
             }
-            abandonListenDuck("alreadyRunning");
+            voiceGatePassed.set(false);
+            finishListenMedia("alreadyRunning");
             appendLog("⏭ " + t("already_running"));
             setStatus(t("already_running"));
             addBubble(t("already_running"), false);
@@ -3030,7 +3130,12 @@ public class MainActivity extends Activity {
             texts.add(tx);
             scoreList.add(rawScores != null && i < rawScores.length ? rawScores[i] : -1f);
         }
-        if (texts.isEmpty()) { abandonListenDuck("emptyCandidates"); onSilentFail(); return; }
+        if (texts.isEmpty()) {
+            voiceGatePassed.set(false);
+            finishListenMedia("emptyCandidates");
+            onSilentFail();
+            return;
+        }
         float[] scores = new float[scoreList.size()];
         int bestIdx = 0;
         double bestRank = -1;
@@ -3042,7 +3147,8 @@ public class MainActivity extends Activity {
             int cp = cand.codePointCount(0, cand.length());
             double rank = (scores[i] >= 0 ? scores[i] : 0.45)
                     + Math.min(cp, 24) * 0.008
-                    + (looksLikeCommand(cand) ? 0.12 : 0);
+                    + (looksLikeCommand(cand) ? 0.12 : 0)
+                    + (isExplicitVoiceCommand(cand) ? 0.25 : 0);
             if (rank > bestRank) { bestRank = rank; bestIdx = i; }
         }
         String text = texts.get(bestIdx);
@@ -3056,44 +3162,65 @@ public class MainActivity extends Activity {
         appendLog("🗣 " + String.format(Locale.getDefault(), t("asr_candidates"), candLog.toString()));
 
         if (confirmLatch != null) {
-            // 영상 소리가 나는 중의 "예"는 내 대답으로 치지 않음 (버튼으로는 가능).
-            // 단, Gemini 전사는 배경 대사를 걸러낸 결과라 허용한다 (6.2).
-            if (!ownVoiceOnly() && !viaGemini && guardMedia() && otherMediaPlaying()) {
-                appendLog("🔇 " + t("media_paused"));
+            if (evidence == null || !evidence.trusted) {
+                appendLog("🔇 " + t("ambient_ignored") + " (" + text + ")");
+                setStatus(t("ambient_ignored"));
+                DiagLog.log("confirm", "확인 대답 차단: 증거 약함 text=" + text
+                        + " evidence=" + (evidence == null ? "none"
+                                : evidence.source + "/" + evidence.reason));
+                long now = System.currentTimeMillis();
+                if (now - lastAmbientBubbleAt > 10000) {
+                    lastAmbientBubbleAt = now;
+                    addBubble(String.format(Locale.getDefault(),
+                            t("heard_not_executed"), text), false);
+                }
                 restartListeningForConfirm();
                 return;
             }
-            // 후보 중 예/아니오로 읽히는 것이 있으면 그걸로 답한다
             for (String cand : texts) {
-                Boolean yn = Lang.parseYesNo(cand);
-                if (yn != null) { answerConfirm(yn); return; }
+                Boolean yn = parseConfirmAnswer(cand);
+                if (yn != null) {
+                    showHeardBubbleOnce(cand);
+                    answerConfirm(yn);
+                    return;
+                }
             }
             setStatus("❓ " + t("confirm_msg"));
             addBubble(t("confirm_msg"), false);
             restartListeningForConfirm();
             return;
         }
+        // 6.7 핵심 게이트 1: 주인 목소리 증거가 없으면 전사돼도 실행 금지.
+        if (evidence == null || !evidence.trusted) {
+            blockHeardCommand(text,
+                    String.format(Locale.getDefault(),
+                            t("heard_not_executed"), text),
+                    "weakOwnerEvidence");
+            return;
+        }
+        // 6.7 핵심 게이트 2: 명확한 지시 문장이 아니면 실행 금지.
+        if (!isExplicitVoiceCommand(text)) {
+            blockHeardCommand(text,
+                    String.format(Locale.getDefault(),
+                            t("unclear_command"), text),
+                    "unclearCommand");
+            return;
+        }
         int mediaCmd = MediaControl.parse(text);
         if (mediaCmd != MediaControl.NONE) {
+            if (isDuplicateCommand(text)) {
+                voiceGatePassed.set(false);
+                finishListenMedia("duplicateMedia");
+                return;
+            }
             silentFails = 0;
             voiceGatePassed.set(false);
             handleMediaCommand(text, mediaCmd);
             return;
         }
-        if (!ownVoiceOnly() && !viaGemini && mediaListen()
-                && guardMedia() && otherMediaPlaying()) {
-            appendLog("🔇 " + t("media_only") + " (" + text + ")");
-            setStatus(t("media_only"));
-            long now = System.currentTimeMillis();
-            if (now - lastMediaOnlyBubbleAt > 10000) {
-                lastMediaOnlyBubbleAt = now;
-                addBubble(t("media_only"), false);
-            }
-            restartListening(1200);   // 조용히 버리지 않고 계속 듣는다 (5.3)
-            return;
-        }
         if (Lang.isStopWord(text)) {
-            stopVoiceMode();   // 종료라고 했으면 소리 없이 멈춤
+            showHeardBubbleOnce(text);
+            stopVoiceMode();   // 종료 지시 후 미디어는 한 번만 복원
             return;
         }
         // 잡음 거르기 (4.8 완화, 4.9 언어 공정성): 짧은 진짜 명령까지 버리지 않게
@@ -3126,24 +3253,23 @@ public class MainActivity extends Activity {
                 }
             }
             if ((tooShort || unclear || shortUnclear) && !hasClearAlternative) {
-                if (ownVoiceOnly() || (noisyRescue() && commandLike)) {
-                    // 시끄러운 환경에서는 신뢰도가 낮아도 명령 후보를 버리지 않는다.
-                    // 아래에서 AI 교정으로 살리고, 키가 없으면 들은 대로 실행한다.
+                if (noisyRescue() && commandLike) {
+                    // 증거와 명확한 지시를 이미 통과한 후보만 AI 교정으로
+                    // 확인한다. 교정 결과가 애매하면 실행하지 않는다.
                     noiseSuspect = true;
                     appendLog("🎙 " + t("noisy_rescue_status") + ": " + text);
-                    DiagLog.log("asr", "잡음 속 후보 살림 confidence="
+                    DiagLog.log("asr", "잡음 속 명시 명령 교정 confidence="
                             + String.format(Locale.US, "%.2f", confidence)
                             + " candidates=" + texts.size() + " " + sessionMicSummary());
                     setStatus(t("noisy_rescue_status"));
                 } else {
-                    // 조용히 버리면 "말했는데 작동 안 한다"가 되므로 이유를 말풍선으로 보여준다 (5.3)
-                    appendLog("🚫 " + t("ignored_noise") + ": " + text);
-                    setStatus(t("not_heard"));
-                    addBubble(t("not_heard"), false);
+                    blockHeardCommand(text,
+                            String.format(Locale.getDefault(),
+                                    t("heard_not_executed"), text),
+                            "noiseSuspect");
                     if (micLevelView != null) ui.post(() -> {
                         if (micLevelView != null) micLevelView.setText(t("mic_low"));
                     });
-                    restartListening(800);
                     return;
                 }
             }
@@ -3157,6 +3283,7 @@ public class MainActivity extends Activity {
                 && (noiseSuspect
                     || (asrCorrect()
                         && (texts.size() > 1 || (confidence >= 0 && confidence < 0.75f))));
+        showHeardBubbleOnce(text);   // 실행 전 들은 명령 표시 (6.7)
         if (needCorrect) {
             correctThenRun(apiKey, texts, scores, text);
         } else {
@@ -3170,9 +3297,9 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 같은 명령이 아주 짧은 시간에 또 들어오면 중복 실행으로 보고 막는다 (5.1).
-     * 5.3: 10초는 너무 길어, 실행이 안 돼서 다시 말한 명령까지 막았다.
-     * 3.5초로 줄이고, 막을 때는 이유를 말풍선으로 보여주고 다시 듣는다.
+     * 같은 명령이 짧은 시간에 또 들어오면 중복 실행으로 보고 막는다.
+     * 6.7: 영상 대사/에코가 같은 명령을 반복 실행하지 않게 6초로 늘렸다.
+     * 순수 스크롤은 사용자가 다시 말할 때마다 한 번씩 내려야 하므로 예외다.
      */
     private boolean isDuplicateCommand(String text) {
         // 6.1: "내려줘"를 다시 말하면 한 번 더 내려야 하므로 중복으로 막지 않는다
@@ -3184,10 +3311,12 @@ public class MainActivity extends Activity {
         String norm = normalizeCommand(text);
         long now = System.currentTimeMillis();
         if (!norm.isEmpty() && norm.equals(lastCommandNorm)
-                && now - lastCommandAt < 3500) {
+                && now - lastCommandAt < 6000) {
+            finishListenMedia("duplicateCommand");
             appendLog("⏭ " + t("duplicate_cmd") + ": " + text);
             setStatus(t("duplicate_cmd"));
             addBubble(t("duplicate_cmd"), false);
+            DiagLog.log("voice", "중복 명령 차단: " + text);
             if (voiceMode.get() && !running.get()) restartListening(1000);
             return true;
         }
@@ -3203,10 +3332,9 @@ public class MainActivity extends Activity {
         if (guardConfirm() && ready && !running.get()) {
             confirmCommandThenRun(text);
         } else {
-            // 미디어 명령은 위에서 이미 처리됐으므로 바로 실행 (중복 검사는 위에서 끝남)
             int mediaCmd = MediaControl.parse(text);
             if (mediaCmd != MediaControl.NONE) handleMediaCommand(text, mediaCmd);
-            else runCommand(text, false);
+            else runCommand(text, true, false);
         }
     }
 
@@ -3219,6 +3347,7 @@ public class MainActivity extends Activity {
         String history = prefs.getString("history", "");
         new Thread(() -> {
             String corrected = fallback;
+            boolean correctionEmpty = false;
             try {
                 boolean strict = Lang.isExplicit(langTag());
                 String detectedName = strict || detectedLangTag == null
@@ -3227,26 +3356,46 @@ public class MainActivity extends Activity {
                 String out = GeminiClient.correctCommand(apiKey, texts, scores,
                         history, Lang.englishNameFor(langTag()), detectedName, strict,
                         ownVoiceOnly(), enrolledPitch());
-                if (out != null && !out.trim().isEmpty()) corrected = out.trim();
+                if (out == null || out.trim().isEmpty()) {
+                    correctionEmpty = true;
+                } else {
+                    corrected = out.trim();
+                }
             } catch (Exception e) {
-                appendLog("✏️ 후보 교정 실패, 들은 대로 실행해요.");
+                // 교정 실패 시에도 증거와 명확한 지시를 통과한 원문만 실행한다.
+                appendLog("✏️ 후보 교정 실패, 명확히 들은 명령만 실행해요.");
             }
             correcting.set(false);
             if (!voiceMode.get() || listeningHalted()) {
-                // 그 사이 멈췄으면 실행하지 않되, 이유를 말풍선으로 보여준다 (5.3)
-                abandonListenDuck("correctHalted");
+                finishListenMedia("correctHalted");
                 addBubble(t("popup_off"), false);
+                return;
+            }
+            if (correctionEmpty) {
+                ui.post(() -> blockHeardCommand(fallback,
+                        String.format(Locale.getDefault(),
+                                t("heard_not_executed"), fallback),
+                        "correctionNoSpeech"));
                 return;
             }
             final String goal = corrected;
             if (!goal.equals(fallback)) {
                 appendLog(String.format(Locale.getDefault(), t("asr_corrected"), goal));
             }
-            // 교정 결과가 미디어/종료 명령이면 그쪽으로 처리
             ui.post(() -> {
+                if (!isExplicitVoiceCommand(goal)) {
+                    blockHeardCommand(goal,
+                            String.format(Locale.getDefault(),
+                                    t("unclear_command"), goal),
+                            "correctedUnclear");
+                    return;
+                }
+                showHeardBubbleOnce(goal);
                 int mediaCmd = MediaControl.parse(goal);
                 if (mediaCmd != MediaControl.NONE) {
-                    handleMediaCommand(goal, mediaCmd);
+                    if (!isDuplicateCommand(goal)) {
+                        handleMediaCommand(goal, mediaCmd);
+                    }
                 } else if (Lang.isStopWord(goal)) {
                     stopVoiceMode();
                 } else {
@@ -3259,7 +3408,7 @@ public class MainActivity extends Activity {
     /** 실행 전 확인: 들은 명령을 말풍선으로 보여주고 예/아니오를 듣는다 */
     private void confirmCommandThenRun(String goal) {
         String question = String.format(t("heard_confirm"), goal);
-        addBubble(goal, true);
+        showHeardBubbleOnce(goal);
         addBubble(question, false);
         setStatus("❓ " + question);
         speak(question);
@@ -3286,8 +3435,10 @@ public class MainActivity extends Activity {
             stopListeningOnly();
             ui.post(() -> { if (confirmDialog != null) confirmDialog.dismiss(); });
             if (answered && Boolean.TRUE.equals(confirmAnswer)) {
-                ui.post(() -> runCommand(goal, true));
+                ui.post(() -> runCommand(goal, true, false));
             } else {
+                lastCommandNorm = "";
+                finishListenMedia("confirmNo");
                 addBubble(t("no"), false);
                 restartListening(400);
             }
@@ -3326,35 +3477,44 @@ public class MainActivity extends Activity {
     // ---------- 에이전트 실행 ----------
 
     private void runCommand(String goal) {
+        // 글자로 직접 입력한 명령은 사용자의 명시적 지시다.
+        if (isDuplicateCommand(goal)) return;
+        showHeardBubbleOnce(goal);
         int mediaCmd = MediaControl.parse(goal);
         if (mediaCmd != MediaControl.NONE) { handleMediaCommand(goal, mediaCmd); return; }
-        if (isDuplicateCommand(goal)) return;   // 글자 명령도 중복 실행 방지 (5.1)
-        runCommand(goal, false);
+        runCommand(goal, true, true);
     }
 
     /** 유튜브 PiP/음악 플레이어 로컬 제어 (Gemini 없이 바로 실행) */
     private void handleMediaCommand(String goal, int cmd) {
-        addBubble(goal, true);
+        showHeardBubbleOnce(goal);
         saveHistory(goal);
         String msg;
+        boolean youtubePlay = cmd == MediaControl.PLAY
+                && (goal.contains("유튜브")
+                    || goal.toLowerCase(Locale.ROOT).contains("youtube"));
         switch (cmd) {
             case MediaControl.PLAY:
-                if (goal.contains("유튜브") || goal.toLowerCase(Locale.ROOT).contains("youtube")) {
+                mediaSuppressAutoResume = mediaPausedForListen.get();
+                if (youtubePlay) {
                     openApp("YouTube");
                     ui.postDelayed(() -> {
                         MediaControl.send(this, MediaControl.PLAY);
-                        abandonListenDuck("mediaPlaySent");
+                        finishListenMedia("mediaPlaySent");
                     }, 2500);
                     msg = "유튜브를 열고 재생할게요.";
                 } else { MediaControl.send(this, cmd); msg = "재생할게요."; }
                 break;
             case MediaControl.PAUSE:
-                // 6.5: 명령이 일시정지/멈춤이면 듣기를 위해 멈춘 미디어를
-                // 그대로 멈춤 유지한다 (재개하지 않음).
-                mediaKeepPausedAfterCommand = mediaPausedForListen.get();
+                // 명시적 일시정지 뒤에는 자동 재개하지 않는다.
+                mediaSuppressAutoResume = mediaPausedForListen.get();
                 MediaControl.send(this, cmd); msg = "일시정지했어요."; break;
-            case MediaControl.NEXT: MediaControl.send(this, cmd); msg = "다음 곡/영상으로 넘겼어요."; break;
-            case MediaControl.PREV: MediaControl.send(this, cmd); msg = "이전 곡/영상으로 돌아갔어요."; break;
+            case MediaControl.NEXT:
+                mediaSuppressAutoResume = mediaPausedForListen.get();
+                MediaControl.send(this, cmd); msg = "다음 곡/영상으로 넘겼어요."; break;
+            case MediaControl.PREV:
+                mediaSuppressAutoResume = mediaPausedForListen.get();
+                MediaControl.send(this, cmd); msg = "이전 곡/영상으로 돌아갔어요."; break;
             case MediaControl.PIP:
                 if (PilotAccessibilityService.instance != null) {
                     PilotAccessibilityService.instance.pressHome();
@@ -3364,10 +3524,8 @@ public class MainActivity extends Activity {
                 break;
             default: msg = t("done"); break;
         }
-        if (cmd != MediaControl.PLAY
-                || !(goal.contains("유튜브")
-                        || goal.toLowerCase(Locale.ROOT).contains("youtube"))) {
-            abandonListenDuck("mediaCommandSent");
+        if (!youtubePlay) {
+            finishListenMedia("mediaCommandSent");
         }
         DiagLog.log("media", "로컬 미디어 실행 cmd=" + cmd + " goal=" + goal);
         appendLog("🎵 " + msg);
@@ -3418,16 +3576,22 @@ public class MainActivity extends Activity {
     private int scrollDirection(String goal) {
         if (goal == null) return 0;
         String g = goal.toLowerCase(Locale.ROOT);
-        String[] down = {"아래로", "내려줘", "내려 줘", "내려라", "내리자", "밑으로",
-                "스크롤 내려", "스크롤해", "스크롤 해", "스크롤다운",
-                "scroll down", "scroll", "swipe up", "下にスクロール", "スクロールして",
-                "向下滚动", "往下", "baja", "desplaza hacia abajo", "descends",
-                "runter", "nach unten", "вниз", "नीचे", "xuống", "ke bawah",
-                "ลง", "အောက်သို့", "aşağı"};
-        String[] up = {"위로", "올려줘", "올려 줘", "올려라", "스크롤 올려", "스크롤업",
-                "scroll up", "swipe down", "上にスクロール", "向上滚动", "往上",
-                "sube", "desplaza hacia arriba", "monte", "hoch", "nach oben",
-                "вверх", "ऊपर", "lên", "ke atas", "ขึ้น", "အပေါ်သို့", "yukarı"};
+        // 6.7: "아래로 내려가자" 같은 대화가 아니라 명시적 스크롤 지시만 인정한다.
+        String[] down = {"아래로 내려줘", "아래로 내려주세요", "내려줘", "내려주세요",
+                "내려라", "밑으로 내려줘", "스크롤 내려줘", "스크롤해줘",
+                "스크롤다운해줘", "scroll down", "please scroll",
+                "下にスクロールして", "スクロールして", "向下滚动", "往下滚动",
+                "desplaza hacia abajo", "descends", "nach unten scrollen",
+                "прокрути вниз", "नीचे स्क्रोल", "cuộn xuống",
+                "gulir ke bawah", "เลื่อนลง", "အောက်သို့ ရွှေ့ပါ",
+                "aşağı kaydır"};
+        String[] up = {"위로 올려줘", "위로 올려주세요", "올려줘", "올려주세요",
+                "올려라", "스크롤 올려줘", "스크롤업해줘",
+                "scroll up", "上にスクロールして", "向上滚动", "往上滚动",
+                "desplaza hacia arriba", "monte", "nach oben scrollen",
+                "прокрути вверх", "ऊपर स्क्रोल", "cuộn lên",
+                "gulir ke atas", "เลื่อนขึ้น", "အပေါ်သို့ ရွှေ့ပါ",
+                "yukarı kaydır"};
         for (String w : up) if (g.contains(w)) return -1;
         for (String w : down) if (g.contains(w)) return 1;
         return 0;
@@ -3474,21 +3638,32 @@ public class MainActivity extends Activity {
     private boolean handleVisionGoal(String goal, boolean bubbleShown) {
         if (goal == null) return false;
         String g = goal.toLowerCase(Locale.ROOT);
+        // 6.7: 사진/카메라/인스타그램 단어 언급만으로는 비전 기능을 열지 않는다.
         boolean videoEdit = containsAny(g, new String[] {
-                "영상 편집", "동영상 편집", "영상 자르", "동영상 자르", "영상 합치",
-                "video edit", "edit video", "trim video", "動画編集", "视频编辑"});
+                "영상 편집해", "동영상 편집해", "영상 잘라줘", "동영상 잘라줘",
+                "영상 합쳐줘", "edit this video", "trim this video",
+                "動画を編集して", "编辑这个视频"});
         boolean edit = containsAny(g, new String[] {
-                "감성", "포토샵", "필터", "인스타그램에 올", "인스타에 올",
-                "filter", "edit this photo", "photo edit", "post this photo",
-                "フィルター", "インスタ", "滤镜", "修图"});
+                "감성적으로 해줘", "감성적으로 편집", "감성적으로 바꿔줘",
+                "포토샵해줘", "필터 입혀줘", "필터 적용해줘",
+                "인스타그램에 올리고 싶", "인스타에 올리고 싶",
+                "인스타그램에 올려줘", "인스타에 올려줘",
+                "edit this photo", "apply a filter", "post this photo",
+                "フィルターをかけて", "インスタに投稿して", "修一下这张照片"});
         boolean screen = containsAny(g, new String[] {
-                "화면 보고", "이 화면", "지금 화면", "화면이 뭐", "screen",
-                "画面を見", "この画面", "屏幕"});
+                "화면 보고 답", "화면 보고 알려", "이 화면 어때",
+                "지금 화면 어때", "화면이 뭐야", "look at the screen",
+                "画面を見て", "この画面を見て", "看看屏幕"});
         boolean camera = containsAny(g, new String[] {
-                "카메라", "찍어", "가게", "맛집", "식당", "camera", "restaurant",
-                "カメラ", "お店", "餐厅", "饭店"});
+                "카메라로 찍어", "사진 찍어줘", "이 가게 맛집이야",
+                "가게 맛집이야", "맛집이야", "take a photo",
+                "is this restaurant good", "写真を撮って",
+                "このお店は美味しい", "这家餐厅好吃吗"});
         boolean photo = containsAny(g, new String[] {
-                "사진", "이미지", "photo", "picture", "image", "写真", "照片", "图片"});
+                "이 사진 어때", "사진 어때", "사진 보고 답", "사진 보고 알려",
+                "사진 분석해", "사진 설명해", "how is this photo",
+                "look at this photo", "この写真どう", "写真を見て",
+                "这张照片怎么样", "看看这张照片"});
         if (!videoEdit && !edit && !screen && !camera && !photo) return false;
         boolean openAppOnly = containsAny(g, new String[] {
                 "열어줘", "열어 줘", "열어라", "open", "開いて", "打开"})
@@ -3496,10 +3671,14 @@ public class MainActivity extends Activity {
                 "어때", "보고", "맛집", "감성", "편집", "필터", "올리", "찍어"});
         if (openAppOnly) return false;
 
-        if (!bubbleShown) addBubble(goal, true);
+        showHeardBubbleOnce(goal);
         saveHistory(goal);
         stopListeningOnly();
-        abandonListenDuck("visionGoal");
+        if (!videoEdit) {
+            // 사진/카메라/화면으로 이동하므로 이전 영상은 자동 재개하지 않는다.
+            mediaSuppressAutoResume = mediaPausedForListen.get();
+        }
+        finishListenMedia("visionGoal");
         DiagLog.log("vision", "비전 명령 videoEdit=" + videoEdit + " edit=" + edit
                 + " screen=" + screen + " camera=" + camera + " photo=" + photo
                 + ": " + goal);
@@ -3573,7 +3752,6 @@ public class MainActivity extends Activity {
         pendingVisionQuestion = question == null ? "" : question;
         pendingVisionEdit = edit;
         stopListeningOnly();
-        abandonListenDuck("visionPick");
         bringToFrontThen(() -> {
             try {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -3594,7 +3772,6 @@ public class MainActivity extends Activity {
         pendingVisionQuestion = question == null ? "" : question;
         pendingVisionEdit = edit;
         stopListeningOnly();
-        abandonListenDuck("visionCamera");
         bringToFrontThen(() -> {
             try {
                 File dir = new File(getCacheDir(), "vision");
@@ -3625,7 +3802,6 @@ public class MainActivity extends Activity {
         pendingVisionQuestion = question == null ? "" : question;
         pendingVisionEdit = false;
         stopListeningOnly();
-        abandonListenDuck("visionScreen");
         PilotAccessibilityService svc = PilotAccessibilityService.instance;
         if (svc == null) {
             String msg = accessibilityEnabledInSettings()
@@ -3844,19 +4020,21 @@ public class MainActivity extends Activity {
     private void handleScrollCommand(String goal, boolean bubbleShown) {
         PilotAccessibilityService svc = PilotAccessibilityService.instance;
         if (svc == null) {
+            finishListenMedia("scrollNoA11y");
             setEq(EqualizerView.WARN);
             setStatus(t("need_a11y"));
             addBubble(t("need_a11y"), false);
             return;
         }
         if (!running.compareAndSet(false, true)) {
+            finishListenMedia("scrollAlreadyRunning");
             addBubble(t("already_running"), false);
             return;
         }
         boolean forward = scrollDirection(goal) > 0;
         stopListeningOnly();
         saveHistory(goal);
-        if (!bubbleShown) addBubble(goal, true);
+        showHeardBubbleOnce(goal);
         setEq(EqualizerView.THINKING);
         setStatus(t("running"));
         appendLog("↕ " + goal);
@@ -3872,6 +4050,7 @@ public class MainActivity extends Activity {
             });
             appendLog((ok ? "✅ " : "❌ ") + msg);
             addBubble(msg, false);
+            finishListenMedia("scrollDone");   // 스크롤 후 한 번만 재개
             speak(msg);
             silentFails = 0;
             if (voiceMode.get()) {
@@ -3882,7 +4061,8 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void runCommand(String goal, boolean bubbleShown) {
+    private void runCommand(String goal, boolean bubbleShown,
+                            boolean explicitInput) {
         // 6.6: 사진/화면 비전과 감성 편집은 접근성 루프보다 먼저 처리한다.
         // 사진 분석은 접근성이 없어도 되고, 화면 캡처만 접근성이 필요하다.
         if (handleVisionGoal(goal, bubbleShown)) return;
@@ -3910,6 +4090,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (!running.compareAndSet(false, true)) {
+            finishListenMedia("runAlreadyRunning");
             appendLog("⏭ " + t("already_running") + ": " + goal);
             setStatus(t("already_running"));
             addBubble(t("already_running"), false);
@@ -3924,13 +4105,13 @@ public class MainActivity extends Activity {
             stopButton.setVisibility(View.VISIBLE);
         });
         appendLog("🎯 " + goal);
-        if (!bubbleShown) addBubble(goal, true);
+        showHeardBubbleOnce(goal);
         setStatus(t("thinking"));
 
         new Thread(() -> {
             String result;
             try {
-                result = agentLoop(apiKey, goal);
+                result = agentLoop(apiKey, goal, explicitInput);
             } catch (Exception e) {
                 result = e.getMessage() != null ? e.getMessage() : t("not_heard");
                 appendLog("❌ " + result);
@@ -3945,6 +4126,7 @@ public class MainActivity extends Activity {
                         ? EqualizerView.ERROR : EqualizerView.IDLE);
             });
             addBubble(finalResult, false);
+            finishListenMedia("agentDone");   // 명령 처리 후 한 번만 정리
             speak(finalResult);
             // 명령이 끝나면 다시 자동으로 듣기. TTS가 말하는 동안은 에코 방지로 기다리고,
             // TTS 종료 콜백이 재청취를 시작한다. 콜백이 없을 때를 위한 예비 타이머도 둔다.
@@ -3959,7 +4141,8 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private String agentLoop(String apiKey, String goal) throws Exception {
+    private String agentLoop(String apiKey, String goal,
+                             boolean explicitInput) throws Exception {
         StringBuilder history = new StringBuilder();
         String langName = Lang.englishNameFor(langTag());
         // 5.1 반복 방지: 같은 동작을 화면 변화 없이 되풀이하거나, wait/실패가
@@ -3976,6 +4159,7 @@ public class MainActivity extends Activity {
         boolean scrollAllowed = scrollDirection(goal) != 0;
         int scrollCount = 0;
         int blockedScrollCount = 0;
+        int blockedActionCount = 0;
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (stopRequested.get()) {
                 appendLog("⏹ " + t("stopped"));
@@ -4007,6 +4191,62 @@ public class MainActivity extends Activity {
                 history.append(step).append(":").append(type)
                         .append(" (차단됨: 스크롤은 사용자가 지시했을 때 한 번만. ")
                         .append("스크롤하지 말고 목표를 마치거나 done 해); ");
+                lastReason = reason;
+                Thread.sleep(300);
+                continue;
+            }
+            // 6.7 큰 동작 게이트: 목표에 없는 앱 열기/미디어/시스템 이동은
+            // AI가 제안해도 실행하지 않는다. 글자로 직접 입력한 명령은
+            // 사용자의 명시적 지시로 본다.
+            boolean largeAction = "open_app".equals(type)
+                    || "open_settings".equals(type)
+                    || "media_play".equals(type) || "media_pause".equals(type)
+                    || "media_next".equals(type) || "media_prev".equals(type)
+                    || "home".equals(type) || "recents".equals(type)
+                    || "notifications".equals(type)
+                    || "quick_settings".equals(type) || "lock".equals(type);
+            String actionApp = action.optString("app", "").toLowerCase(Locale.ROOT);
+            boolean namedAppInGoal = !actionApp.isEmpty()
+                    && (goal.toLowerCase(Locale.ROOT).contains(actionApp)
+                        || (actionApp.contains("youtube")
+                            && goal.contains("유튜브"))
+                        || (actionApp.contains("kakao")
+                            && goal.contains("카카오"))
+                        || (actionApp.contains("instagram")
+                            && (goal.contains("인스타그램") || goal.contains("인스타")))
+                        || (actionApp.contains("line")
+                            && goal.contains("라인"))
+                        || (actionApp.contains("chrome")
+                            && goal.contains("크롬"))
+                        || (actionApp.contains("camera")
+                            && goal.contains("카메라"))
+                        || (actionApp.contains("gallery")
+                            && (goal.contains("갤러리") || goal.contains("사진"))));
+            boolean largeActionAllowed = explicitInput
+                    || ("open_app".equals(type)
+                        && (hasOpenInstruction(goal) || namedAppInGoal))
+                    || ("open_settings".equals(type)
+                        && (hasOpenInstruction(goal)
+                            || containsAnyLower(goal, "와이파이", "블루투스",
+                                    "밝기", "볼륨", "배터리", "설정",
+                                    "wifi", "bluetooth", "brightness",
+                                    "volume", "battery", "settings")))
+                    || (type.startsWith("media_") && hasMediaInstruction(goal))
+                    || hasSystemNavigationInstruction(goal, type);
+            if (largeAction && !largeActionAllowed
+                    && !action.optBoolean("_invalid", false)) {
+                blockedActionCount++;
+                DiagLog.log("agent", "큰 동작 차단 type=" + type
+                        + " goal=" + goal);
+                appendLog("🚫 목표에 없는 큰 동작이라 실행하지 않았어요: " + type);
+                if (blockedActionCount >= 2) {
+                    return "❌ 목표에 없는 앱 열기나 재생/정지는 하지 않았어요. "
+                            + "원하시면 앱 이름과 함께 열어달라고 말씀해 주세요.";
+                }
+                history.append(step).append(":").append(type)
+                        .append(" (차단됨: 사용자가 명시적으로 지시하지 않은 큰 동작. ")
+                        .append("다른 앱을 열거나 미디어를 건드리지 말고 현재 화면에서 ")
+                        .append("목표를 마치거나 done/fail 해); ");
                 lastReason = reason;
                 Thread.sleep(300);
                 continue;
@@ -4073,6 +4313,11 @@ public class MainActivity extends Activity {
             setStatus(t("running") + " (" + step + ")");
             if (isScrollAction(type, action)) scrollCount++;
             boolean ok = execute(svc, type, action);
+            if (ok && largeAction) {
+                // 다른 앱/미디어/시스템 화면으로 이동하면 이전 영상은
+                // 명령이 끝난 뒤 자동 재개하지 않는다.
+                mediaSuppressAutoResume = mediaPausedForListen.get();
+            }
             history.append(ok ? " (성공); " : " (실패: 화면에서 찾지 못했거나 눌리지 않음); ");
             if (!ok) {
                 failCount++;

@@ -1,31 +1,127 @@
 package com.kaivoice.app;
-import android.content.Context; import android.media.AudioManager; import android.view.KeyEvent; import java.util.Locale;
-/** 유튜브 PiP/음악 플레이어 재생 제어: 시스템 미디어 키 이벤트 전송 */
+
+import android.content.Context;
+import android.media.AudioManager;
+import android.view.KeyEvent;
+
+import java.util.Locale;
+
+/**
+ * 유튜브 PiP/음악 플레이어 재생 제어: 시스템 미디어 키 이벤트 전송.
+ *
+ * 6.7: 영상 대사나 주변 대화 속 단어만으로 실행되지 않게, 짧은 단독
+ * 명령이거나 미디어 대상 + 지시 표현이 함께 있는 문장만 인정한다.
+ * 예: "일시정지", "영상 멈춰줘", "다음 곡 틀어줘", "pause the video".
+ * "다음에 보자", "play라는 단어가 나왔다" 같은 말은 명령이 아니다.
+ */
 public class MediaControl {
-  public static final int NONE=0, PLAY=1, PAUSE=2, NEXT=3, PREV=4, STOP=5, PIP=6;
-  public static int parse(String text){
-    if(text==null)return NONE;
-    String t=text.trim().toLowerCase(Locale.ROOT);
-    String compact=t.replaceAll("[\\s\\p{Punct}]+","");
-    boolean media=t.contains("음악")||t.contains("노래")||t.contains("유튜브")||t.contains("영상")||t.contains("비디오")||t.contains("music")||t.contains("song")||t.contains("youtube")||t.contains("video")||t.contains("曲")||t.contains("音楽");
-    if(t.contains("pip")||compact.contains("작은화면")||t.contains("화면 줄")||t.contains("picture in picture"))return PIP;
-    // 6.4: 짧은 미디어 명령은 "유튜브/영상" 같은 단어가 없어도 즉시 실행한다.
-    // 영상 재생 중 "일시정지"만 열 번 말해도 media 단어가 없다는 이유로
-    // 로컬 명령이 되지 않던 문제를 고친다.
-    if(compact.contains("다음곡")||compact.contains("다음영상")||compact.equals("다음")||compact.equals("다음으로")||compact.equals("다음거")||t.contains("next"))return NEXT;
-    if(compact.contains("이전곡")||compact.contains("이전영상")||compact.equals("이전")||compact.equals("이전으로")||compact.equals("이전거")||t.contains("previous")||t.contains("prev"))return PREV;
-    if(compact.contains("일시정지")||compact.contains("멈춰")||compact.contains("멈추")||compact.contains("정지해")||compact.equals("정지")||t.contains("pause")||compact.equals("stop")||t.contains("止め")||t.contains("一時停止")||t.contains("暂停"))return PAUSE;
-    if(media&&(compact.contains("꺼")||t.contains("stop")))return PAUSE;
-    if(compact.contains("재생해")||compact.equals("재생")||compact.contains("틀어")||t.contains("play")||t.contains("resume")||t.contains("再生")||t.contains("播放"))return PLAY;
-    if(media&&compact.contains("켜"))return PLAY;
-    return NONE;
-  }
-  public static void send(Context c,int cmd){
-    int code; switch(cmd){case PLAY:code=KeyEvent.KEYCODE_MEDIA_PLAY;break;case PAUSE:code=KeyEvent.KEYCODE_MEDIA_PAUSE;break;
-      case NEXT:code=KeyEvent.KEYCODE_MEDIA_NEXT;break;case PREV:code=KeyEvent.KEYCODE_MEDIA_PREVIOUS;break;
-      case STOP:code=KeyEvent.KEYCODE_MEDIA_STOP;break;default:return;}
-    AudioManager am=(AudioManager)c.getSystemService(Context.AUDIO_SERVICE);
-    am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,code));
-    am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,code));
-  }
+    public static final int NONE = 0, PLAY = 1, PAUSE = 2, NEXT = 3,
+            PREV = 4, STOP = 5, PIP = 6;
+
+    public static int parse(String text) {
+        if (text == null) return NONE;
+        String t = text.trim().toLowerCase(Locale.ROOT);
+        String compact = t.replaceAll("[\\s\\p{Punct}]+", "");
+        if (compact.isEmpty() || compact.length() > 42) return NONE;
+
+        boolean media = containsAny(t, "음악", "노래", "유튜브", "영상",
+                "비디오", "music", "song", "youtube", "video", "曲", "音楽",
+                "動画", "视频", "música", "musique");
+        boolean directive = containsAny(compact, "해줘", "해주세요", "해라",
+                "틀어줘", "넘겨줘", "보여줘", "재생해줘", "멈춰줘",
+                "주세요", "부탁", "please", "して", "ください",
+                "请", "porfavor", "s'ilteplaît");
+
+        if ((compact.contains("작은화면") || t.contains("pip")
+                || t.contains("picture in picture"))
+                && (directive || compact.contains("작은화면으로")
+                    || compact.equals("작은화면"))) {
+            return PIP;
+        }
+
+        boolean nextWord = compact.equals("다음") || compact.equals("다음으로")
+                || compact.equals("다음거") || compact.equals("다음곡")
+                || compact.equals("다음영상") || compact.equals("next")
+                || compact.equals("nexttrack") || compact.equals("nextsong")
+                || compact.equals("nextvideo");
+        if (nextWord || ((media || compact.contains("다음곡")
+                || compact.contains("다음영상")) && directive && containsAny(compact,
+                "다음곡", "다음영상", "nexttrack", "nextsong", "nextvideo"))) {
+            return NEXT;
+        }
+
+        boolean prevWord = compact.equals("이전") || compact.equals("이전으로")
+                || compact.equals("이전거") || compact.equals("이전곡")
+                || compact.equals("이전영상") || compact.equals("previous")
+                || compact.equals("prev") || compact.equals("previoustrack")
+                || compact.equals("previoussong") || compact.equals("previousvideo");
+        if (prevWord || ((media || compact.contains("이전곡")
+                || compact.contains("이전영상")) && directive && containsAny(compact,
+                "이전곡", "이전영상", "previoustrack", "previoussong",
+                "previousvideo"))) {
+            return PREV;
+        }
+
+        boolean pauseWord = compact.equals("일시정지")
+                || compact.equals("일시정지해") || compact.equals("일시정지해줘")
+                || compact.equals("멈춰") || compact.equals("멈춰줘")
+                || compact.equals("멈추어줘") || compact.equals("정지")
+                || compact.equals("정지해") || compact.equals("정지해줘")
+                || compact.equals("pause") || compact.equals("pausethevideo")
+                || compact.equals("pausethemusic") || compact.equals("stop")
+                || compact.equals("一時停止") || compact.equals("止めて")
+                || compact.equals("暂停") || compact.equals("pausa")
+                || compact.equals("arrête");
+        if (pauseWord || (media && (directive || compact.endsWith("멈춰")
+                || compact.endsWith("정지") || compact.endsWith("pause"))
+                && containsAny(compact, "일시정지", "멈춰", "멈추", "정지",
+                        "pause", "一時停止", "止めて", "暂停"))) {
+            return PAUSE;
+        }
+        if (media && directive && (compact.contains("꺼줘")
+                || compact.contains("꺼주세요"))) {
+            return PAUSE;
+        }
+
+        boolean playWord = compact.equals("재생") || compact.equals("재생해")
+                || compact.equals("재생해줘") || compact.equals("틀어")
+                || compact.equals("틀어줘") || compact.equals("play")
+                || compact.equals("resume") || compact.equals("再生")
+                || compact.equals("播放") || compact.equals("reproduce")
+                || compact.equals("joue");
+        if (playWord || (media && (directive || compact.endsWith("재생")
+                || compact.endsWith("play"))
+                && containsAny(compact, "재생", "틀어", "play", "resume",
+                        "再生", "播放", "reproduce"))) {
+            return PLAY;
+        }
+        if (media && directive && (compact.contains("켜줘")
+                || compact.contains("켜주세요"))) {
+            return PLAY;
+        }
+        return NONE;
+    }
+
+    private static boolean containsAny(String text, String... words) {
+        for (String word : words) {
+            if (text.contains(word)) return true;
+        }
+        return false;
+    }
+
+    public static void send(Context c, int cmd) {
+        int code;
+        switch (cmd) {
+            case PLAY: code = KeyEvent.KEYCODE_MEDIA_PLAY; break;
+            case PAUSE: code = KeyEvent.KEYCODE_MEDIA_PAUSE; break;
+            case NEXT: code = KeyEvent.KEYCODE_MEDIA_NEXT; break;
+            case PREV: code = KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+            case STOP: code = KeyEvent.KEYCODE_MEDIA_STOP; break;
+            default: return;
+        }
+        AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+    }
 }
