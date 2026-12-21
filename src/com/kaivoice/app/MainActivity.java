@@ -115,7 +115,7 @@ public class MainActivity extends Activity {
 
     private TextView statusView, logView, historyView, a11yStatusView, langView, overlayStatusView;
     private TextView partialView, micLevelView, langWarnView;   // 4.8 인식 표시
-    private EqualizerView eqView;   // 메인 화면 이퀄라이저 (4.6)
+    private EqualizerView eqView;   // 메인 화면 이퀄라이저 (5.0 세그먼트)
     private EqualizerView headerEq; // 헤더 로고 이퀄라이저 (같은 상태로 움직임)
     private LinearLayout chatLayout;
     private Button micButton, stopButton;
@@ -138,7 +138,7 @@ public class MainActivity extends Activity {
     private String langTag() { return prefs.getString("language", "auto"); }
     private String t(String key) { return Lang.s(langTag(), key); }
 
-    /** 이퀄라이저 상태 전달 (4.6): 메인 화면 + 동그라미 팝업 동시 반영 */
+    /** 이퀄라이저 상태 전달: 메인 화면 + 팝업 동시 반영 */
     private void setEq(int state) {
         ui.post(() -> {
             if (eqView != null) eqView.setState(state);
@@ -217,9 +217,9 @@ public class MainActivity extends Activity {
         super.onResume();
         foreground.set(true);
         instance = this;
-        prefs.edit().putBoolean("circle_dismissed", false).apply();  // 앱을 열면 동그라미 복원
+        prefs.edit().putBoolean("circle_dismissed", false).apply();  // 앱을 열면 팝업 복원
         refreshA11yStatus();
-        BubbleService.hideCircle(this);   // 앱 화면에서는 동그라미를 숨김 (다른 앱 위에서만 표시)
+        BubbleService.hideCircle(this);   // 앱 화면에서는 팝업을 숨김 (다른 앱 위에서만 표시)
         // 앱을 열면 자동으로 듣기 시작 (음성 전용)
         if (!running.get() && confirmLatch == null) startVoiceMode();
     }
@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         foreground.set(false);
-        // 다른 앱 위에 작은 동그라미 팝업 표시 (권한이 있을 때만, ✕로 닫았으면 표시 안 함)
+        // 다른 앱 위에 작은 팝업 표시 (권한이 있을 때만, ✕로 닫았으면 표시 안 함)
         if (floatingCircle() && !prefs.getBoolean("circle_dismissed", false)) {
             BubbleService.showCircle(this);
         }
@@ -313,7 +313,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(root);
 
-        // 헤더 (4.6): 네이비->인디고->블루 대각 그라데이션 + 이퀄라이저 로고
+        // 헤더 (5.0): 네이비->인디고->블루 대각 그라데이션 + 세그먼트 이퀄라이저 로고
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -331,32 +331,32 @@ public class MainActivity extends Activity {
         subtitle.setPadding(0, dp(6), 0, 0);
         headerText.addView(subtitle);
         header.addView(headerText);
-        // 반투명 둥근 상자 안의 흰 이퀄라이저 (앱 아이콘과 같은 모양)
+        // 살짝 직사각형 유리 상자 안의 세그먼트 이퀄라이저 (앱 아이콘과 같은 모양)
         android.widget.FrameLayout logoBox = new android.widget.FrameLayout(this);
-        GradientDrawable logoBg = new GradientDrawable();
-        logoBg.setColor(Color.argb(36, 255, 255, 255));
-        logoBg.setCornerRadius(dp(18));
-        logoBg.setStroke(Math.max(1, dp(1)), Color.argb(70, 255, 255, 255));
+        GradientDrawable logoBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.argb(72, 255, 255, 255),
+                        Color.argb(36, 147, 197, 253),
+                        Color.argb(56, 168, 85, 247)});
+        logoBg.setCornerRadius(dp(16));
+        logoBg.setStroke(Math.max(1, Math.round(dp(1) * 0.8f)),
+                Color.argb(110, 255, 255, 255));
         logoBox.setBackground(logoBg);
         headerEq = new EqualizerView(this);
         EqualizerView logoEq = headerEq;
         android.widget.FrameLayout.LayoutParams logoEqLp =
-                new android.widget.FrameLayout.LayoutParams(dp(44), dp(36));
+                new android.widget.FrameLayout.LayoutParams(dp(52), dp(42));
         logoEqLp.gravity = Gravity.CENTER;
         logoBox.addView(logoEq, logoEqLp);
-        header.addView(logoBox, new LinearLayout.LayoutParams(dp(68), dp(60)));
+        header.addView(logoBox, new LinearLayout.LayoutParams(dp(72), dp(58)));
         root.addView(header);
 
-        // 큰 듣기 표시: 이퀄라이저 막대 (4.6)
+        // 큰 듣기 표시: 블록 세그먼트 이퀄라이저 (5.0)
         // 음성 지시 중에는 목소리 크기에 반응해 오르락내리락하고,
         // 조용히 대기 중에는 낮고 잔잔하게 멈춰 있다.
         LinearLayout statusCard = card();
         eqView = new EqualizerView(this);
-        eqView.setBarColors(new int[]{
-                Color.parseColor("#06B6D4"), Color.parseColor("#3B82F6"),
-                Color.parseColor("#6366F1"), Color.parseColor("#818CF8"),
-                Color.parseColor("#A855F7")});
-        LinearLayout.LayoutParams eqLp = new LinearLayout.LayoutParams(dp(180), dp(80));
+        LinearLayout.LayoutParams eqLp = new LinearLayout.LayoutParams(dp(220), dp(92));
         eqLp.gravity = Gravity.CENTER_HORIZONTAL;
         eqLp.setMargins(0, dp(6), 0, dp(6));
         statusCard.addView(eqView, eqLp);
@@ -619,19 +619,19 @@ public class MainActivity extends Activity {
         v4Card.addView(mediaDesc);
         root.addView(v4Card);
 
-        // 4.2 카드: 동그라미 팝업 + 말풍선 대답 + 조용히 (음성 대답/삐 소리 기본 꺼짐)
+        // 팝업 카드: 작은 팝업 + 말풍선 대답 + 조용히 (음성 대답/삐 소리 기본 꺼짐)
         LinearLayout v42Card = card();
-        v42Card.addView(label("🫧 동그라미 팝업 · 🏝️ 다이나믹 아일랜드 말풍선 (4.7)", 15, TEXT, true));
+        v42Card.addView(label("🫧 유리 팝업 · 🏝️ 다이나믹 아일랜드 말풍선 (5.0)", 15, TEXT, true));
         TextView v42Desc = label("음성으로 지시하면 허락을 묻지 않고 바로 동작해요. "
                 + "대답은 음성이 아니라 말풍선으로 보여줘서 주변에 시끄럽지 않아요. "
-                + "다른 앱을 쓸 때는 작은 동그라미가 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
-                + "동그라미는 끌어서 옮길 수 있고, 옆의 ✕를 누르면 듣기를 멈추고 팝업이 사라져요. "
+                + "다른 앱을 쓸 때는 살짝 직사각형 유리 팝업이 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
+                + "팝업은 끌어서 옮길 수 있고, 옆의 ✕를 누르면 듣기를 멈추고 팝업이 사라져요. "
                 + "듣기 시작/종료 소리는 나지 않고, 조용하면 자동으로 듣기를 멈춰요.", 13, SUB, false);
         v42Desc.setPadding(0, dp(6), 0, 0);
         v42Card.addView(v42Desc);
 
         Switch circleSwitch = new Switch(this);
-        circleSwitch.setText("🫧 작은 동그라미 팝업 띄우기");
+        circleSwitch.setText("🫧 작은 유리 팝업 띄우기");
         circleSwitch.setTextSize(16); circleSwitch.setTextColor(TEXT);
         circleSwitch.setTypeface(Typeface.DEFAULT_BOLD);
         circleSwitch.setChecked(floatingCircle());
@@ -640,7 +640,7 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("floating_circle", checked).apply();
             if (checked) {
                 if (BubbleService.canShow(this)) {
-                    toast("다른 앱으로 나가면 동그라미가 떠요.");
+                    toast("다른 앱으로 나가면 팝업이 떠요.");
                 } else {
                     toast("먼저 \"다른 앱 위에 표시\" 허용이 필요해요.");
                     try {
@@ -652,11 +652,11 @@ public class MainActivity extends Activity {
                 }
             } else {
                 BubbleService.hideCircle(this);
-                toast("동그라미 팝업을 껐어요.");
+                toast("팝업을 껐어요.");
             }
         });
         v42Card.addView(circleSwitch);
-        TextView circleDesc = label("켜져 있으면 다른 앱 위에 작은 동그라미가 떠요. "
+        TextView circleDesc = label("켜져 있으면 다른 앱 위에 살짝 직사각형 유리 팝업이 떠요. "
                 + "\"다른 앱 위에 표시\" 허용이 필요해요. 위 설정 카드의 말풍선 허용 버튼으로도 켤 수 있어요.", 13, SUB, false);
         circleDesc.setPadding(0, dp(4), 0, 0);
         v42Card.addView(circleDesc);
@@ -683,7 +683,7 @@ public class MainActivity extends Activity {
         TextView islandDesc = label("켜져 있으면(기본) 대답 말풍선이 아이폰 다이나믹 아일랜드처럼 "
                 + "화면 위쪽 카메라 아래에서 검은 알약 모양으로 부드럽게 펼쳐져요. "
                 + "글이 길면 알약이 아래로 늘어나고, 끝나면 작게 줄어들며 사라져요. "
-                + "끄면 예전처럼 동그라미 옆 만화 말풍선으로 나와요.", 13, SUB, false);
+                + "끄면 예전처럼 팝업 옆 만화 말풍선으로 나와요.", 13, SUB, false);
         islandDesc.setPadding(0, dp(4), 0, 0);
         v42Card.addView(islandDesc);
 
@@ -1126,7 +1126,7 @@ public class MainActivity extends Activity {
         restartListening(delays[Math.min(silentFails - 1, delays.length - 1)]);
     }
 
-    /** 동그라미 팝업의 ✕ 버튼: 듣기 중지 + 실행 중단 (소리 없이) */
+    /** 팝업의 ✕ 버튼: 듣기 중지 + 실행 중단 (소리 없이) */
     public static void stopFromPopup() {
         MainActivity a = instance;
         if (a != null) a.ui.post(a::stopAllFromPopup);
@@ -1962,7 +1962,7 @@ public class MainActivity extends Activity {
             if (!mine) {
                 KaiAvatarView avatar = new KaiAvatarView(this);
                 LinearLayout.LayoutParams avLp =
-                        new LinearLayout.LayoutParams(dp(38), dp(38));
+                        new LinearLayout.LayoutParams(dp(38), dp(34));
                 avLp.setMargins(0, dp(2), dp(4), 0);
                 row.addView(avatar, avLp);
                 row.addView(b);
