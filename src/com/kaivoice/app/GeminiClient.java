@@ -3,6 +3,8 @@ package com.kaivoice.app;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.List;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -59,15 +61,61 @@ public class GeminiClient {
             throws Exception {
         String prompt = "목표: " + goal + "\n지금까지 한 동작: " + history
                 + "\n현재 화면:\n" + screen + "\n다음 동작을 JSON 하나로 답해.";
+        String text = generateText(apiKey, systemPrompt(langEnglishName), prompt, 600, true);
+        return parseAction(text);
+    }
 
+    /**
+     * 음성 인식 후보들을 문맥으로 교정한다 (4.8).
+     * 후보 중 가장 그럴듯한 명령을 고르고, 앱 이름·고유명사 오인식만 바로잡는다.
+     * 새 동작을 지어내지 않고, 교정된 명령 한 줄만 돌려준다.
+     */
+    public static String correctCommand(String apiKey, List<String> candidates,
+                                        float[] scores, String recentHistory,
+                                        String langEnglishName) throws Exception {
+        StringBuilder list = new StringBuilder();
+        for (int i = 0; i < candidates.size(); i++) {
+            list.append(i + 1).append(". ").append(candidates.get(i));
+            if (scores != null && i < scores.length && scores[i] >= 0) {
+                list.append(" (신뢰도 ").append(Math.round(scores[i] * 100)).append("%)");
+            }
+            list.append("\n");
+        }
+        String system = "너는 음성 인식 결과를 교정하는 도우미야. 사용자가 안드로이드 폰에 "
+            + langEnglishName + " 언어로 명령을 말했고, 음성 인식기가 아래 후보들을 냈어.\n"
+            + "규칙:\n"
+            + "- 후보 중 사용자가 말했을 가능성이 가장 높은 명령을 골라.\n"
+            + "- 앱 이름, 사람 이름, 고유명사가 잘못 인식됐으면 문맥에 맞게 바로잡아.\n"
+            + "- 사용자가 말하지 않은 동작을 새로 추가하거나 명령을 바꾸지 마.\n"
+            + "- 결제·삭제·전송 같은 중요한 단어는 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
+            + "- 애매하면 1번 후보를 그대로 써.\n"
+            + "- 설명 없이 교정된 명령 한 줄만, " + langEnglishName + " 언어로 답해.";
+        String prompt = "최근 명령 기록(문맥 참고용):\n"
+            + (recentHistory == null || recentHistory.trim().isEmpty() ? "(없음)" : recentHistory)
+            + "\n\n음성 인식 후보:\n" + list
+            + "\n교정된 명령 한 줄만 답해.";
+        String out = generateText(apiKey, system, prompt, 120, false);
+        // 혹시 설명/따옴표/번호가 섞여도 첫 줄만 깨끗하게 뽑는다
+        String line = out.trim().split("\\R")[0].trim();
+        line = line.replaceFirst("^\\d+[.)]\\s*", "");
+        if (line.length() >= 2
+                && ((line.startsWith("\"") && line.endsWith("\""))
+                || (line.startsWith("“") && line.endsWith("”")))) {
+            line = line.substring(1, line.length() - 1).trim();
+        }
+        return line;
+    }
+
+    private static String generateText(String apiKey, String system, String prompt,
+                                       int maxOutputTokens, boolean json) throws Exception {
         JSONObject body = new JSONObject();
         body.put("systemInstruction", new JSONObject()
-                .put("parts", new JSONArray().put(new JSONObject().put("text", systemPrompt(langEnglishName)))));
+                .put("parts", new JSONArray().put(new JSONObject().put("text", system))));
         body.put("contents", new JSONArray().put(new JSONObject()
                 .put("parts", new JSONArray().put(new JSONObject().put("text", prompt)))));
-        body.put("generationConfig", new JSONObject()
-                .put("responseMimeType", "application/json")
-                .put("maxOutputTokens", 600));
+        JSONObject gen = new JSONObject().put("maxOutputTokens", maxOutputTokens);
+        if (json) gen.put("responseMimeType", "application/json");
+        body.put("generationConfig", gen);
 
         HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
         conn.setRequestMethod("POST");
@@ -100,7 +148,7 @@ public class GeminiClient {
         for (int i = 0; i < parts.length(); i++) {
             text.append(parts.getJSONObject(i).optString("text"));
         }
-        return parseAction(text.toString());
+        return text.toString();
     }
 
     /** AI 답에 설명이 섞여도 JSON 부분만 뽑아낸다 */
