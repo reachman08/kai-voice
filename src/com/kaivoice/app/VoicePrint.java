@@ -6,6 +6,7 @@ import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,6 +41,12 @@ public class VoicePrint {
         public float maxRms = 0f;      // 녹음 중 가장 큰 음량 (0~1)
         public int validFrames = 0;    // 목소리로 판정된 프레임 수
         public int loudFrames = 0;     // 소리가 들린 프레임 수
+        public float bestPeriodicity = 0f; // 가장 목소리다웠던 프레임의 주기성
+        public int matchedFrames = 0;  // 등록 음높이와 가까운 프레임 수
+        public int source = -1;        // 사용한 마이크 소스
+        public boolean noiseSuppressor = false;
+        public boolean echoCanceler = false;
+        public boolean gainControl = false;
         public int error = MIC_ERROR;
     }
 
@@ -52,12 +59,25 @@ public class VoicePrint {
      * 소리가 작게 들어오는 경우가 있음), 실패하면 다른 소스로 재시도한다.
      */
     public static Result record(int seconds, AtomicBoolean stop) {
-        int[] sources = {MediaRecorder.AudioSource.MIC,
+        return record(seconds, stop, -1f);
+    }
+
+    /**
+     * 등록 음높이를 알고 있으면, 시끄러운 환경에서도 그 음높이와 가까운
+     * 프레임만 골라 판정한다. 가까운 입소리는 주변 소리보다 크고 주기성이
+     * 강하므로, 근접 음성을 우선하는 효과가 있다.
+     */
+    public static Result record(int seconds, AtomicBoolean stop, float targetPitch) {
+        // VOICE_COMMUNICATION은 통화용 잡음 억제/에코 제거가 걸린 소스라
+        // 시끄러운 곳에서 가까운 목소리를 살리는 데 유리하다.
+        // 기기마다 음량이 작을 수 있어 실패하면 MIC 등으로 재시도한다.
+        int[] sources = {MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.DEFAULT};
         Result best = null;
         for (int source : sources) {
-            Result r = recordOnce(seconds, stop, source);
+            Result r = recordOnce(seconds, stop, source, targetPitch);
             if (r.error == OK) return r;
             // 소리라도 들린 결과를 우선 보관 (실패 이유를 정확히 알리기 위해)
             if (best == null || r.maxRms > best.maxRms) best = r;
@@ -75,29 +95,47 @@ public class VoicePrint {
     }
 
     @SuppressLint("MissingPermission")
-    private static Result recordOnce(int seconds, AtomicBoolean stop, int source) {
+    private static Result recordOnce(int seconds, AtomicBoolean stop, int source,
+                                     float targetPitch) {
         Result result = new Result();
+        result.source = source;
         int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuf <= 0) return result;
         AudioRecord rec = null;
         AcousticEchoCanceler aec = null;
         AutomaticGainControl agc = null;
+        NoiseSuppressor ns = null;
         try {
             rec = new AudioRecord(source, SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                     Math.max(minBuf, SAMPLE_RATE));
             if (rec.getState() != AudioRecord.STATE_INITIALIZED) return result;
-            // 에코 제거와 자동 음량 조절만 켠다.
-            // 잡음 제거(NoiseSuppressor)는 목소리까지 눌러버릴 수 있어 켜지 않는다.
+            // 시끄러운 환경 대응: 잡음 억제 + 에코 제거 + 자동 음량 조절을
+            // 지원되는 기기에서 모두 켠다. SpeechRecognizer에는 원본 소리가
+            // 오지 않아 이 효과를 직접 걸 수 없고, 직접 녹음하는 목소리
+            // 확인/등록 경로에만 적용된다.
             try {
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(rec.getAudioSessionId());
+                    if (ns != null) {
+                        ns.setEnabled(true);
+                        result.noiseSuppressor = ns.getEnabled();
+                    }
+                }
                 if (AcousticEchoCanceler.isAvailable()) {
                     aec = AcousticEchoCanceler.create(rec.getAudioSessionId());
-                    if (aec != null) aec.setEnabled(true);
+                    if (aec != null) {
+                        aec.setEnabled(true);
+                        result.echoCanceler = aec.getEnabled();
+                    }
                 }
                 if (AutomaticGainControl.isAvailable()) {
                     agc = AutomaticGainControl.create(rec.getAudioSessionId());
-                    if (agc != null) agc.setEnabled(true);
+                    if (agc != null) {
+                        agc.setEnabled(true);
+                        result.gainControl = agc.getEnabled();
+                    }
                 }
             } catch (Exception ignored) { }
 
@@ -122,12 +160,13 @@ public class VoicePrint {
             rec.stop();
             lastLevel = 0f;
             if (read < SAMPLE_RATE / 2) return result; // 0.5초도 못 녹음 = 마이크 문제
-            analyze(all, read, result);
+            analyze(all, read, result, targetPitch);
             return result;
         } catch (Exception e) {
             return result;
         } finally {
             lastLevel = 0f;
+            try { if (ns != null) ns.release(); } catch (Exception ignored) { }
             try { if (aec != null) aec.release(); } catch (Exception ignored) { }
             try { if (agc != null) agc.release(); } catch (Exception ignored) { }
             try { if (rec != null) rec.release(); } catch (Exception ignored) { }
@@ -136,6 +175,10 @@ public class VoicePrint {
 
     /** 프레임마다 음높이를 재고 중앙값을 낸다. 실패 이유도 함께 채운다. */
     static void analyze(short[] samples, int length, Result result) {
+        analyze(samples, length, result, -1f);
+    }
+
+    static void analyze(short[] samples, int length, Result result, float targetPitch) {
         int frame = 2048; // 128ms: 낮은 남자 목소리(60Hz)도 한 주기가 들어감
         // 1차: 프레임별 음량을 먼저 재서, 이 녹음 안에서의 상대 기준으로 판정한다.
         // 폰마다 마이크 음량이 달라서 고정 임계값만 쓰면 정상 목소리도
@@ -162,6 +205,8 @@ public class VoicePrint {
         // 절대 하한은 아주 낮게(0.002) 잡아 조용한 목소리도 통과시킨다.
         double loudThreshold = Math.max(0.002, 0.15 * maxRms);
         List<Float> pitches = new ArrayList<>();
+        List<Float> targetPitches = new ArrayList<>();
+        float bestPeriodicity = 0f;
         int loud = 0;
         for (int f = 0; f < frames; f++) {
             int start = f * (frame / 2);
@@ -185,22 +230,35 @@ public class VoicePrint {
                 corr[lag] = sum / (frame - lag);
                 if (corr[lag] > best) { best = corr[lag]; bestLag = lag; }
             }
-            // 정규화된 주기성: 목소리면 0.35 이상이 보통 (예전 식은 사실상 불가능했음)
-            if (bestLag > 0 && best > 0.35 * rms * rms) {
+            double periodicity = rms > 0 ? best / (rms * rms) : 0;
+            if (periodicity > bestPeriodicity) bestPeriodicity = (float) periodicity;
+            // 정규화된 주기성: 조용하면 0.35 이상이 보통이지만, 시끄러운
+            // 환경에서는 목소리가 잡음에 섞여 낮아지므로 0.25까지 인정한다.
+            if (bestLag > 0 && periodicity > 0.25) {
                 // 옥타브 오류 방지: 최대값의 97% 이상인 가장 작은 lag를 고른다
                 int chosen = bestLag;
                 for (int lag = minLag; lag < bestLag; lag++) {
                     if (corr[lag] >= 0.97 * best) { chosen = lag; break; }
                 }
-                pitches.add((float) SAMPLE_RATE / chosen);
+                float pitch = (float) SAMPLE_RATE / chosen;
+                pitches.add(pitch);
+                // 등록 음높이와 6반음 이내인 프레임은 내 목소리 후보로 따로 모은다.
+                if (targetPitch > 0 && semitoneDiff(targetPitch, pitch) <= 6.0) {
+                    targetPitches.add(pitch);
+                }
             }
         }
         result.maxRms = maxRms;
         result.loudFrames = loud;
         result.validFrames = pitches.size();
-        if (pitches.size() >= 2) {
-            Collections.sort(pitches);
-            result.pitch = pitches.get(pitches.size() / 2);
+        result.bestPeriodicity = bestPeriodicity;
+        result.matchedFrames = targetPitches.size();
+        // 시끄러운 곳에서는 전체 중앙값이 주변 목소리/잡음에 끌릴 수 있다.
+        // 등록 음높이와 가까운 프레임이 2개 이상이면 그쪽 중앙값을 쓴다.
+        List<Float> chosenPitches = targetPitches.size() >= 2 ? targetPitches : pitches;
+        if (chosenPitches.size() >= 2) {
+            Collections.sort(chosenPitches);
+            result.pitch = chosenPitches.get(chosenPitches.size() / 2);
             result.error = OK;
         } else if (loud == 0 || maxRms < 0.003f) {
             result.error = TOO_QUIET;
@@ -209,11 +267,14 @@ public class VoicePrint {
         }
     }
 
-    /** 음높이 차이가 4반음(약 26%) 이내면 같은 목소리로 본다. */
+    /**
+     * 음높이 차이가 5반음(약 33%) 이내면 같은 목소리로 본다.
+     * 시끄러운 환경에서는 음높이 추정이 흔들리므로 예전 4반음보다 조금 넓게 본다.
+     */
     public static boolean matches(float enrolled, float heard) {
         if (enrolled <= 0 || heard <= 0) return false;
         double semitones = Math.abs(12.0 * Math.log(heard / enrolled) / Math.log(2.0));
-        return semitones <= 4.0;
+        return semitones <= 5.0;
     }
 
     /** 두 음높이의 차이(반음). 확인 테스트 결과 표시에 쓴다. */

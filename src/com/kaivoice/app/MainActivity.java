@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
 
     private boolean guardMedia() { return prefs.getBoolean("guard_media", true); }
     private boolean guardNoise() { return prefs.getBoolean("guard_noise", true); }
+    private boolean noisyRescue() { return prefs.getBoolean("noisy_rescue", true); }
     private boolean guardConfirm() { return prefs.getBoolean("guard_confirm", false); }
     private boolean guardRisky() { return prefs.getBoolean("guard_risky", true); }
     private boolean ttsEnabled() { return prefs.getBoolean("tts_enabled", false); }
@@ -141,6 +142,20 @@ public class MainActivity extends Activity {
     private boolean ttsReady = false;
     // 4.5: 조용히 듣기. 연속 무음/오류 횟수, 재시작 예약 토큰, 화면 앞 여부
     private volatile int silentFails = 0;
+    // 5.9: 사용자가 켠 상태(초록)에서는 쉽게 멈추지 않는다.
+    // 말소리/작은 음량/부분 결과가 감지되면 무음 카운터를 즉시 초기화하고,
+    // 정말 아무 소리도 없을 때만 10분 뒤 대기 상태로 바꾼다.
+    private static final long QUIET_STOP_AFTER_MS = 10L * 60L * 1000L;
+    private static final int QUIET_MAX_FAILS = 60;
+    private static final float VOICE_RMS_THRESHOLD = -1.5f;
+    private volatile long lastVoiceActivityAt = 0;
+    private volatile long lastVoiceDiagAt = 0;
+    private volatile float sessionMaxRms = -99f;
+    private volatile int sessionRmsSamples = 0;
+    private volatile boolean sessionSpeechBegan = false;
+    private volatile boolean sessionPartialSeen = false;
+    private volatile int noMicInputFails = 0;
+    private volatile long lastMicWarningAt = 0;
     // 5.1: 한 번 멈추면 시작 버튼(또는 팝업 탭)을 누르기 전까지 그대로 멈춰 있다.
     // 화면 전환/다른 버튼/재청취 예약이 듣기를 자동으로 되살리지 않게 하는 고정 장치.
     private boolean listeningHalted() {
@@ -666,6 +681,7 @@ public class MainActivity extends Activity {
         guardCard.addView(label(t("guard_title"), 15, TEXT, true));
         addGuardSwitch(guardCard, "guard_media", "guard_media_desc", "guard_media", true, null);
         addGuardSwitch(guardCard, "guard_noise", "guard_noise_desc", "guard_noise", true, null);
+        addGuardSwitch(guardCard, "noisy_rescue", "noisy_rescue_desc", "noisy_rescue", true, null);
         addGuardSwitch(guardCard, "guard_confirm", "guard_confirm_desc", "guard_confirm", false, null);
         addGuardSwitch(guardCard, "guard_risky", "guard_risky_desc", "guard_risky", true, null);
         voiceSwitch = addGuardSwitch(guardCard, "guard_voice", "guard_voice_desc", "guard_voice", false,
@@ -1750,24 +1766,82 @@ public class MainActivity extends Activity {
         if (prefs != null) prefs.edit().remove("muted_streams").apply();
     }
 
+    /** 말소리로 볼 수 있는 신호가 오면 무음 판정을 즉시 초기화한다 (5.9). */
+    private void noteVoiceActivity(String source, float rmsDb) {
+        long now = System.currentTimeMillis();
+        boolean hadSilentFails = silentFails > 0;
+        silentFails = 0;
+        lastVoiceActivityAt = now;
+        if (hadSilentFails || now - lastVoiceDiagAt > 15000) {
+            lastVoiceDiagAt = now;
+            DiagLog.log("mic", "음성 감지 source=" + source
+                    + " rms=" + String.format(Locale.US, "%.1f", rmsDb)
+                    + " 무음카운터 초기화");
+        }
+    }
+
+    private String sessionMicSummary() {
+        String max = sessionRmsSamples > 0
+                ? String.format(Locale.US, "%.1f", sessionMaxRms) : "없음";
+        return "maxRms=" + max + " rmsSamples=" + sessionRmsSamples
+                + " speechBegan=" + sessionSpeechBegan
+                + " partial=" + sessionPartialSeen;
+    }
+
     /**
-     * 무음/오류가 이어지면 재시작 간격을 늘리고, 계속되면 자동 듣기를 멈춘다 (4.5).
-     * 예전에는 0.6초마다 다시 듣기를 시작해 띵띵 소리가 반복됐다.
-     * 멈출 때는 소리 없이 말풍선으로만 알린다.
+     * 세션이 끝날 때 마이크 입력이 실제로 들어왔는지 진단 기록에 남긴다 (5.9).
+     * RMS 콜백 자체가 없는 기기는 판정 불가로 보고 경고하지 않는다.
+     * RMS는 오는데 계속 바닥값(-2dB 근처)이면 마이크 권한/충돌 안내를 분명히 보여준다.
+     */
+    private void noteMicSessionEnd(String outcome) {
+        boolean permissionGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean noInput = sessionRmsSamples >= 3
+                && sessionMaxRms <= -1.9f
+                && !sessionSpeechBegan && !sessionPartialSeen;
+        DiagLog.log("mic", "세션 종료 outcome=" + outcome + " " + sessionMicSummary()
+                + " permission=" + permissionGranted + " noInput=" + noInput
+                + " noInput연속=" + (noInput ? noMicInputFails + 1 : 0));
+        if (!noInput) {
+            noMicInputFails = 0;
+            return;
+        }
+        noMicInputFails++;
+        long now = System.currentTimeMillis();
+        if (noMicInputFails >= 3 && now - lastMicWarningAt > 120000) {
+            lastMicWarningAt = now;
+            String msg = permissionGranted ? t("mic_no_input") : t("voice_fail_perm");
+            setEq(EqualizerView.WARN);
+            setStatus(msg);
+            addBubble(msg, false);
+            appendLog("🎙 " + msg);
+            DiagLog.log("mic", "마이크 입력 없음 안내 표시 permission=" + permissionGranted);
+        }
+    }
+
+    /**
+     * 무음/오류가 이어져도 사용자가 켠 상태에서는 쉽게 멈추지 않는다 (5.9).
+     * 음성 시작·작은 음량·부분 결과가 오면 noteVoiceActivity가 카운터를
+     * 초기화하므로, 말하고 있는데 조용하다고 멈추는 일이 없어야 한다.
+     * 정말 아무 소리도 없는 상태가 10분 이어질 때만 대기 상태로 바꾼다.
      */
     private void onSilentFail() {
         silentFails++;
-        DiagLog.log("asr", "무음/실패 연속 " + silentFails + "회 재시작누적="
-                + asrRestartCount + " busy연속=" + busyFails);
-        if (silentFails >= 5) {
+        long now = System.currentTimeMillis();
+        long quietForMs = lastVoiceActivityAt > 0 ? now - lastVoiceActivityAt : 0;
+        DiagLog.log("asr", "무음/실패 연속 " + silentFails + "회"
+                + " 마지막음성후=" + (quietForMs / 1000) + "초"
+                + " 재시작누적=" + asrRestartCount + " busy연속=" + busyFails
+                + " " + sessionMicSummary());
+        if (silentFails >= QUIET_MAX_FAILS || quietForMs >= QUIET_STOP_AFTER_MS) {
             setEq(EqualizerView.WARN);   // 알릴 것: 주황 라이트
             stopVoiceMode();
             setStatus(t("quiet_stopped"));
             addBubble(t("quiet_stopped"), false);
-            appendLog("🔇 " + t("quiet_stopped"));
+            appendLog("🎧 " + t("quiet_stopped"));
             return;
         }
-        long[] delays = {2000, 4000, 8000, 15000};
+        long[] delays = {1000, 1500, 2000, 3000, 5000};
         restartListening(delays[Math.min(silentFails - 1, delays.length - 1)]);
     }
 
@@ -1852,6 +1926,8 @@ public class MainActivity extends Activity {
         setVoiceModeOnPref(true);
         stopRequested.set(false);
         silentFails = 0;
+        noMicInputFails = 0;
+        lastVoiceActivityAt = System.currentTimeMillis();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ui.post(() -> micButton.setText(t("stop_btn")));
         setEq(EqualizerView.LISTENING);   // 초록색으로 시작 (5.3)
@@ -1988,8 +2064,16 @@ public class MainActivity extends Activity {
                     ui.removeCallbacks(unmuteMusicRunnable);
                     ui.postDelayed(unmuteMusicRunnable, 700);
                 }
-                @Override public void onBeginningOfSpeech() { }
-                @Override public void onRmsChanged(float v) { setEqLevel(v); }
+                @Override public void onBeginningOfSpeech() {
+                    sessionSpeechBegan = true;
+                    noteVoiceActivity("beginning", sessionMaxRms);
+                }
+                @Override public void onRmsChanged(float v) {
+                    sessionRmsSamples++;
+                    if (v > sessionMaxRms) sessionMaxRms = v;
+                    if (v > VOICE_RMS_THRESHOLD) noteVoiceActivity("rms", v);
+                    setEqLevel(v);
+                }
                 @Override public void onBufferReceived(byte[] b) { }
                 @Override public void onEndOfSpeech() {
                     listening.set(false);
@@ -1999,6 +2083,7 @@ public class MainActivity extends Activity {
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제
                 }
                 @Override public void onError(int error) {
+                    noteMicSessionEnd("error:" + error);
                     asrSessionActive.set(false);
                     DiagLog.log("asr", "onError code=" + error
                             + " confirm=" + (confirmLatch != null)
@@ -2077,6 +2162,8 @@ public class MainActivity extends Activity {
                     onSilentFail();
                 }
                 @Override public void onResults(Bundle results) {
+                    noteVoiceActivity("results", sessionMaxRms);
+                    noteMicSessionEnd("results");
                     busyFails = 0;
                     asrSessionActive.set(false);
                     listening.set(false);
@@ -2105,6 +2192,11 @@ public class MainActivity extends Activity {
                     // 화면이 위아래로 흔들리는 것을 막는다.
                     ArrayList<String> texts = p.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (texts != null && !texts.isEmpty()
+                            && texts.get(0) != null && !texts.get(0).trim().isEmpty()) {
+                        sessionPartialSeen = true;
+                        noteVoiceActivity("partial", sessionMaxRms);
+                    }
                     if (texts != null && !texts.isEmpty() && partialView != null) {
                         final String heard = texts.get(0);
                         long now = System.currentTimeMillis();
@@ -2130,7 +2222,7 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Lang.effectiveTag(langTag()));
         // 4.8: 부분 결과를 보여주고, 후보를 여러 개 받아 가장 좋은 것을 고른다
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8); // 시끄러운 곳에서는 후보를 더 받아 AI 교정으로 살린다 (5.9)
         // 온라인 인식이 더 정확하므로 오프라인 우선은 끈다
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
         // 언어 자동 감지는 "자동(폰 언어)"일 때만 (5.3).
@@ -2160,6 +2252,11 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
                 Lang.biasingStringsFor(langTag(),
                         Lang.isExplicit(langTag()) ? null : detectedLangTag));
+        sessionMaxRms = -99f;
+        sessionRmsSamples = 0;
+        sessionSpeechBegan = false;
+        sessionPartialSeen = false;
+        if (lastVoiceActivityAt == 0) lastVoiceActivityAt = System.currentTimeMillis();
         listening.set(true);
         asrSessionActive.set(true);
         lastListenStartAt = System.currentTimeMillis();
@@ -2221,23 +2318,61 @@ public class MainActivity extends Activity {
         BubbleService.updateEqualizer(EqualizerView.LISTENING, 0.35f);
         ui.post(() -> statusView.setText(t("voice_gate")));
         new Thread(() -> {
-            float pitch = VoicePrint.record(5, gateStop).pitch;
+            // 등록 음높이를 알려줘서, 시끄러운 환경에서도 그 음높이와 가까운
+            // 프레임만 골라 판정하게 한다. 가까운 입소리 우선 (5.9).
+            VoicePrint.Result r = VoicePrint.record(3, gateStop, enrolledPitch());
+            float pitch = r.pitch;
+            double diff = VoicePrint.semitoneDiff(enrolledPitch(), pitch);
+            DiagLog.log("voice", "목소리 관문 pitch=" + Math.round(pitch)
+                    + " enrolled=" + Math.round(enrolledPitch())
+                    + " diffSemitones=" + String.format(Locale.US, "%.1f", diff)
+                    + " maxRms=" + String.format(Locale.US, "%.3f", r.maxRms)
+                    + " validFrames=" + r.validFrames
+                    + " matchedFrames=" + r.matchedFrames
+                    + " periodicity=" + String.format(Locale.US, "%.2f", r.bestPeriodicity)
+                    + " source=" + r.source
+                    + " ns=" + r.noiseSuppressor + " aec=" + r.echoCanceler
+                    + " agc=" + r.gainControl + " error=" + r.error);
             gateRecording.set(false);
             if (!voiceMode.get() || running.get()) return;
-            if (pitch <= 0) {
-                addBubble(t("not_heard"), false);
-                ui.post(this::onSilentFail);   // 조용하면 간격을 늘리고 결국 중지
-            } else if (VoicePrint.matches(enrolledPitch(), pitch)) {
+            if (pitch > 0 && (VoicePrint.matches(enrolledPitch(), pitch) || diff <= 6.0)) {
                 silentFails = 0;
+                lastVoiceActivityAt = System.currentTimeMillis();
                 voiceGatePassed.set(true);
                 setStatus(t("voice_match"));
                 ui.post(this::listenOnce);
-            } else {
+            } else if (pitch <= 0 && (r.loudFrames > 0 || r.maxRms >= 0.01f)) {
+                // 시끄러워서 음높이를 못 잡은 경우까지 막으면 지시가 실행되지
+                // 않는다. 소리는 들어왔으니 인식기로 넘기고, 명령 후보와
+                // AI 교정으로 판단하게 한다.
+                silentFails = 0;
+                lastVoiceActivityAt = System.currentTimeMillis();
+                voiceGatePassed.set(true);
+                setStatus(t("noisy_gate_pass"));
+                appendLog("🎙 " + t("noisy_gate_pass"));
+                ui.post(this::listenOnce);
+            } else if (pitch > 0) {
                 appendLog("🚫 " + t("voice_mismatch"));
                 addBubble(t("voice_mismatch"), false);
                 ui.post(this::onSilentFail);
+            } else {
+                addBubble(t("not_heard"), false);
+                ui.post(this::onSilentFail);
             }
         }).start();
+    }
+
+    /** 흔한 명령 단어가 들어 있으면 명령다운 후보로 본다 (여러 언어, 5.9) */
+    private boolean looksLikeCommand(String text) {
+        if (text == null) return false;
+        String x = text.toLowerCase(Locale.ROOT);
+        String[] words = {"열어", "검색", "재생", "멈춰", "켜줘", "꺼줘", "전화", "보내",
+                "open", "search", "play", "stop", "call", "send", "turn on", "turn off",
+                "開いて", "検索", "再生", "止めて", "電話", "打开", "搜索", "播放", "停止",
+                "abre", "busca", "reproduce", "ouvre", "cherche", "öffne", "suche",
+                "mở", "tìm", "phát", "ဖွင့်", "ရှာ", "ဖွင့်ပါ"};
+        for (String w : words) if (x.contains(w)) return true;
+        return false;
     }
 
     /** 들은 말 처리: 후보 중 가장 좋은 것 선택 -> 확인 답변/종료/잡음/일반 명령 */
@@ -2261,9 +2396,17 @@ public class MainActivity extends Activity {
         if (texts.isEmpty()) { onSilentFail(); return; }
         float[] scores = new float[scoreList.size()];
         int bestIdx = 0;
+        double bestRank = -1;
         for (int i = 0; i < scores.length; i++) {
             scores[i] = scoreList.get(i);
-            if (scores[i] > scores[bestIdx]) bestIdx = i;
+            // 시끄러운 곳에서는 신뢰도만 믿으면 짧은 잡음 후보가 이길 수 있다.
+            // 명령다운 길이와 흔한 명령 단어를 함께 봐서 근접 음성 후보를 살린다.
+            String cand = texts.get(i);
+            int cp = cand.codePointCount(0, cand.length());
+            double rank = (scores[i] >= 0 ? scores[i] : 0.45)
+                    + Math.min(cp, 24) * 0.008
+                    + (looksLikeCommand(cand) ? 0.12 : 0);
+            if (rank > bestRank) { bestRank = rank; bestIdx = i; }
         }
         String text = texts.get(bestIdx);
         float confidence = scores[bestIdx];
@@ -2320,6 +2463,7 @@ public class MainActivity extends Activity {
         // 공백 없이 쓰는 언어(중국어·일본어·태국어·미얀마어)는 짧은 명령이
         // 정상이라 길이 기준을 더 낮춘다. 신뢰도 점수는 언어마다 분포가 달라
         // 기준을 조금 더 낮춰 특정 언어가 불리하지 않게 한다.
+        boolean noiseSuspect = false;
         if (guardNoise()) {
             String trimmed = text.trim();
             int cp = trimmed.codePointCount(0, trimmed.length());
@@ -2332,8 +2476,10 @@ public class MainActivity extends Activity {
                     && cp <= (noSpace ? 2 : 4)
                     && confidence >= 0 && confidence < 0.30f;
             boolean hasClearAlternative = false;
+            boolean commandLike = cp >= 2 || looksLikeCommand(trimmed);
             for (int i = 0; i < texts.size(); i++) {
                 String alt = texts.get(i).trim();
+                if (alt.codePointCount(0, alt.length()) >= 2) commandLike = true;
                 if (alt.codePointCount(0, alt.length()) >= 2
                         && (scores[i] < 0 || scores[i] >= 0.30f)) {
                     hasClearAlternative = true;
@@ -2341,15 +2487,26 @@ public class MainActivity extends Activity {
                 }
             }
             if ((tooShort || unclear || shortUnclear) && !hasClearAlternative) {
-                // 조용히 버리면 "말했는데 작동 안 한다"가 되므로 이유를 말풍선으로 보여준다 (5.3)
-                appendLog("🚫 " + t("ignored_noise") + ": " + text);
-                setStatus(t("not_heard"));
-                addBubble(t("not_heard"), false);
-                if (micLevelView != null) ui.post(() -> {
-                    if (micLevelView != null) micLevelView.setText(t("mic_low"));
-                });
-                restartListening(800);
-                return;
+                if (noisyRescue() && commandLike) {
+                    // 시끄러운 환경에서는 신뢰도가 낮아도 명령 후보를 버리지 않는다.
+                    // 아래에서 AI 교정으로 살리고, 키가 없으면 들은 대로 실행한다.
+                    noiseSuspect = true;
+                    appendLog("🎙 " + t("noisy_rescue_status") + ": " + text);
+                    DiagLog.log("asr", "잡음 속 후보 살림 confidence="
+                            + String.format(Locale.US, "%.2f", confidence)
+                            + " candidates=" + texts.size() + " " + sessionMicSummary());
+                    setStatus(t("noisy_rescue_status"));
+                } else {
+                    // 조용히 버리면 "말했는데 작동 안 한다"가 되므로 이유를 말풍선으로 보여준다 (5.3)
+                    appendLog("🚫 " + t("ignored_noise") + ": " + text);
+                    setStatus(t("not_heard"));
+                    addBubble(t("not_heard"), false);
+                    if (micLevelView != null) ui.post(() -> {
+                        if (micLevelView != null) micLevelView.setText(t("mic_low"));
+                    });
+                    restartListening(800);
+                    return;
+                }
             }
         }
         silentFails = 0;              // 진짜 명령을 받았으니 무음 카운터 초기화
@@ -2357,8 +2514,10 @@ public class MainActivity extends Activity {
         // 4.8: 후보가 여럿이거나 신뢰도가 낮으면 AI가 문맥으로 교정 (기본 켜짐).
         // 미디어/종료/예아니오는 위에서 바로 처리해 빠르게 반응한다.
         String apiKey = prefs.getString("api_key", "").trim();
-        boolean needCorrect = asrCorrect() && !apiKey.isEmpty()
-                && (texts.size() > 1 || (confidence >= 0 && confidence < 0.75f));
+        boolean needCorrect = !apiKey.isEmpty()
+                && (noiseSuspect
+                    || (asrCorrect()
+                        && (texts.size() > 1 || (confidence >= 0 && confidence < 0.75f))));
         if (needCorrect) {
             correctThenRun(apiKey, texts, scores, text);
         } else {

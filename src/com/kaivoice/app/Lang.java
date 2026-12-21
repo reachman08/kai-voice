@@ -197,8 +197,9 @@ public class Lang {
         boolean slow = lang.equals("my") || lang.equals("th") || lang.equals("vi")
                 || lang.equals("ar") || lang.equals("hi") || lang.equals("bn")
                 || lang.equals("ur") || lang.equals("fa") || lang.equals("km");
-        if (confirming) return slow ? new int[]{1600, 1100, 600} : new int[]{1200, 800, 500};
-        return slow ? new int[]{2800, 2200, 1200} : new int[]{2400, 1800, 1200};
+        // 5.9: 말하는 도중 잠깐 쉬어도 끊기지 않게 침묵 대기를 더 길게 잡는다.
+        if (confirming) return slow ? new int[]{2200, 1600, 600} : new int[]{1800, 1300, 500};
+        return slow ? new int[]{4200, 3400, 1000} : new int[]{3600, 2800, 1000};
     }
 
     /** 공백 없이 쓰는 언어(중국어·일본어·태국어·미얀마어 등)는 짧은 명령 판정을 글자 수로만 하면 불리하다 */
@@ -411,7 +412,7 @@ public class Lang {
         put("ko","guard_media","영상 소리가 나면 듣기 멈추기");
         put("ko","guard_media_desc","유튜브 등 영상·음악이 재생 중이면 자동으로 듣기를 멈춰요. 영상 속 말을 내 명령으로 잘못 듣지 않게 해줍니다. 영상이 끝나면 다시 들어요.");
         put("ko","guard_noise","작은 소리·잡음 무시하기");
-        put("ko","guard_noise_desc","또렷하지 않은 소리나 너무 짧은 소리는 명령으로 실행하지 않아요.");
+        put("ko","guard_noise_desc","너무 짧은 소리만 무시해요. 시끄러운 곳에서 신뢰도가 낮게 들린 명령 후보는 아래 설정이 켜져 있으면 버리지 않고 AI 교정으로 살려요.");
         put("ko","guard_confirm","실행 전에 확인하기");
         put("ko","guard_confirm_desc","기본은 꺼져 있어요. 켜면 들은 명령을 먼저 보여주고, \"예\"라고 대답해야 실행해요.");
         put("ko","guard_risky","위험한 동작 전에 확인하기");
@@ -444,13 +445,30 @@ public class Lang {
         put("ko","voice_gate","🎙 목소리 확인 중이에요. 아무 말이나 짧게 해주세요.");
         put("ko","voice_mismatch","등록된 목소리와 달라서 무시했어요.");
         put("ko","voice_match","✅ 내 목소리 확인됐어요. 이제 명령을 말씀하세요.");
-        put("ko","quiet_stopped","🔇 조용해서 듣기를 멈췄어요. 다시 지시하려면 팝업을 누르거나 시작 버튼을 눌러주세요.");
+        put("ko","quiet_stopped","🎧 한동안 말씀이 없어서 대기 상태로 바꿨어요. 다시 지시하려면 팝업을 누르거나 앱에서 시작 버튼을 눌러주세요. 평소 목소리로 말씀하시면 돼요.");
+        put("ko","mic_no_input","🎙 마이크 소리가 들어오지 않고 있어요. 다른 앱이 마이크를 쓰고 있지 않은지 확인하고, 설정 > 앱 > KaiVoice > 권한에서 마이크 허용이 켜져 있는지 봐주세요. 확인하는 동안에도 KaiVoice는 계속 듣고 있을게요.");
         put("ko","popup_stopped","⏹ 듣기를 멈췄어요. 다시 쓰려면 KaiVoice 앱을 여세요.");
         put("en","guard_title","🛡 Sound guard (ignore video/ambient sound)");
         put("en","guard_media","Pause listening while media plays");
         put("en","guard_media_desc","While a video or music is playing, listening pauses so speech in the video is not taken as your command. It resumes when playback ends.");
         put("en","guard_noise","Ignore faint noise");
-        put("en","guard_noise_desc","Unclear or very short sounds are not run as commands.");
+        put("en","guard_noise_desc","Only very short sounds are ignored. If noisy rescue below is on, low-confidence command candidates in noise are kept and fixed with AI correction.");
+        put("ko","noisy_rescue","🎙 시끄러운 곳에서도 내 목소리 살리기");
+        put("ko","noisy_rescue_desc","기본은 켜져 있어요. 주변 소리가 시끄러워도 명령 후보를 버리지 않고 AI 교정으로 살려 실행해요. 목소리를 등록하고 내 목소리 확인을 켜면 등록 음높이와 가까운 소리를 우선해요. 폰을 입 가까이 대면 더 잘 돼요.");
+        put("ko","noisy_rescue_status","🎙 주변이 시끄러워도 들은 후보를 확인하고 있어요. 폰을 입 가까이 대면 더 잘 돼요.");
+        put("ko","noisy_gate_pass","🎙 시끄러워서 목소리 확인이 애매해요. 그래도 명령을 들어볼게요.");
+        put("en","noisy_rescue","🎙 Keep my voice in noisy places");
+        put("en","noisy_rescue_desc","On by default. Even when surroundings are loud, command candidates are kept and fixed with AI correction instead of being discarded. If you enroll your voice and turn on voice check, sounds near your enrolled pitch are preferred. Holding the phone closer to your mouth helps.");
+        put("en","noisy_rescue_status","🎙 It is noisy, but I am checking what I heard. Holding the phone closer to your mouth helps.");
+        put("en","noisy_gate_pass","🎙 Noise made voice check unclear. I will still listen for your command.");
+        put("ja","noisy_rescue","🎙 うるさい場所でも自分の声を拾う");
+        put("ja","noisy_rescue_desc","初期設定はオンです。周りがうるさくても命令候補を捨てず、AI補正で直して実行します。声を登録して声チェックをオンにすると、登録した音の高さに近い音を優先します。スマホを口に近づけるとより良くなります。");
+        put("ja","noisy_rescue_status","🎙 周りがうるさくても、聞いた候補を確認しています。スマホを口に近づけるとより良くなります。");
+        put("ja","noisy_gate_pass","🎙 うるさくて声チェックが曖昧です。それでも命令を聞きます。");
+        put("my","noisy_rescue","🎙 ဆူညံသောနေရာတွင်လည်း ကျွန်ုပ်အသံကို ဖမ်းရန်");
+        put("my","noisy_rescue_desc","မူလအတိုင်း ဖွင့်ထားပါတယ်။ ပတ်ဝန်းကျင် ဆူညံနေလည်း အမိန့်စကား ကိုယ်စားလှယ်များကို မပစ်ဘဲ AI ပြင်ဆင်မှုဖြင့် ပြင်ပြီး လုပ်ဆောင်ပါမည်။ အသံမှတ်ပုံတင်ပြီး အသံစစ်ဆေးမှုကို ဖွင့်ထားလျှင် မှတ်ပုံတင်ထားသော အသံအမြင့်နှင့် နီးသော အသံကို ဦးစားပေးပါမည်။ ဖုန်းကို ပါးစပ်နှင့် နီးနီးထားလျှင် ပိုကောင်းပါမည်။");
+        put("my","noisy_rescue_status","🎙 ပတ်ဝန်းကျင် ဆူညံနေလည်း ကြားရသော စကားကို စစ်ဆေးနေပါတယ်။ ဖုန်းကို ပါးစပ်နှင့် နီးနီးထားလျှင် ပိုကောင်းပါမည်။");
+        put("my","noisy_gate_pass","🎙 ဆူညံမှုကြောင့် အသံစစ်ဆေးမှု မရှင်းပါ။ အမိန့်စကားကို ဆက်နားထောင်ပါမည်။");
         put("en","guard_confirm","Confirm before running");
         put("en","guard_confirm_desc","Off by default. When on, it shows what was heard first and runs only if you say yes.");
         put("en","guard_risky","Confirm risky actions");
@@ -483,7 +501,10 @@ public class Lang {
         put("en","voice_gate","🎙 Checking your voice. Please say something short.");
         put("en","voice_mismatch","That voice differs from the enrolled voice, so I ignored it.");
         put("en","voice_match","✅ Voice confirmed. Now please give your command.");
-        put("en","quiet_stopped","🔇 It was quiet, so I stopped listening. Tap the circle or the start button to give a command again.");
+        put("en","quiet_stopped","🎧 I have not heard anything for a while, so I switched to standby. Tap the popup or the start button in the app to give a command again. Your normal voice is fine.");
+        put("en","mic_no_input","🎙 No microphone sound is coming in. Check that no other app is using the microphone, and that Microphone permission is on in Settings > Apps > KaiVoice > Permissions. KaiVoice will keep listening while you check.");
+        put("ja","mic_no_input","🎙 マイクの音が入っていません。他のアプリがマイクを使っていないか、設定 > アプリ > KaiVoice > 権限でマイクが許可されているか確認してください。確認中もKaiVoiceは聞き続けます。");
+        put("my","mic_no_input","🎙 မိုက်ခရိုဖုန်းအသံ မဝင်လာပါ။ အခြား app က မိုက်ခရိုဖုန်းကို သုံးနေသလား စစ်ဆေးပြီး Settings > Apps > KaiVoice > Permissions တွင် Microphone ခွင့်ပြုချက် ဖွင့်ထားသလား ကြည့်ပါ။ စစ်ဆေးနေစဉ် KaiVoice က ဆက်နားထောင်နေပါမည်။");
         put("en","popup_stopped","⏹ Stopped listening. Open the KaiVoice app to use it again.");
 
         // 음성 인식 정확도 (4.8) + 모든 언어 인식률 (4.9)
