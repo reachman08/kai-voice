@@ -116,6 +116,23 @@ public class GeminiClient {
                                         String langEnglishName,
                                         String detectedLangEnglishName,
                                         boolean strictSelectedLanguage) throws Exception {
+        return correctCommand(apiKey, candidates, scores, recentHistory,
+                langEnglishName, detectedLangEnglishName, strictSelectedLanguage,
+                false, -1f);
+    }
+
+    /**
+     * 6.3 "내 목소리만 듣기": 후보에 영상·음악·주변 대화가 섞여 있어도
+     * 가장 가깝고 또렷한 주인 명령을 우선하고 다른 소리는 무시한다.
+     * 등록 음높이는 우선순위 힌트로만 쓰고, 그 이유만으로 버리지 않는다.
+     */
+    public static String correctCommand(String apiKey, List<String> candidates,
+                                        float[] scores, String recentHistory,
+                                        String langEnglishName,
+                                        String detectedLangEnglishName,
+                                        boolean strictSelectedLanguage,
+                                        boolean ownVoiceOnly,
+                                        float enrolledPitch) throws Exception {
         StringBuilder list = new StringBuilder();
         for (int i = 0; i < candidates.size(); i++) {
             list.append(i + 1).append(". ").append(candidates.get(i));
@@ -150,6 +167,19 @@ public class GeminiClient {
             + "- 주변이 시끄러워 후보에 주변 말소리나 잡음 조각이 섞였을 수 있어. "
             + "폰에 지시하는 명령으로 보이는 부분을 골라 명령 한 줄로 복원하고, "
             + "관계없는 주변 말 조각은 버려. 가까운 입소리로 보이는 명령을 우선해.\n"
+            + (ownVoiceOnly
+                ? "- 내 목소리만 듣기 원칙: 영상·음악·주변 사람 대화·텔레비전 등 "
+                    + "다른 소리는 어느 언어든 전부 무시해. 여러 목소리가 섞이면 "
+                    + "폰에 가장 가깝고 또렷하며 폰 주인에게 지시하듯 말하는 "
+                    + "목소리의 명령만 골라. 다른 소리가 있다는 이유만으로 주인 "
+                    + "명령을 버리지 마."
+                    + (enrolledPitch > 0
+                        ? " 등록된 주인 음높이는 약 " + Math.round(enrolledPitch)
+                            + "Hz야. 비슷한 음높이의 가까운 목소리를 우선하되, "
+                            + "음높이만으로 명령을 버리지는 마."
+                        : "")
+                    + "\n"
+                : "")
             + "- 사용자가 말하지 않은 동작을 새로 추가하거나 명령을 바꾸지 마.\n"
             + "- 결제·삭제·전송 같은 중요한 단어는 어느 언어든 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
             + "- 애매하면 1번 후보를 그대로 써.\n"
@@ -193,6 +223,40 @@ public class GeminiClient {
                                     String langEnglishName,
                                     boolean strictSelectedLanguage,
                                     boolean confirmMode) throws Exception {
+        return transcribe(apiKey, wav, langEnglishName, strictSelectedLanguage,
+                confirmMode, false, -1f, false);
+    }
+
+    /**
+     * 6.3 "내 목소리만 듣기" 전사. 어떤 상황에서도 주인 목소리에 집중하고
+     * 영상·음악·주변 대화·시끄러운 소리는 무시한다. 근접/등록 음높이
+     * 증거가 있는데 첫 전사가 [NO_SPEECH]면, 배경 소리 때문에 주인
+     * 명령을 버린 것일 수 있어 더 강한 지시로 한 번만 다시 전사한다.
+     */
+    public static String transcribe(String apiKey, byte[] wav,
+                                    String langEnglishName,
+                                    boolean strictSelectedLanguage,
+                                    boolean confirmMode,
+                                    boolean ownVoiceOnly,
+                                    float enrolledPitch,
+                                    boolean ownerEvidence) throws Exception {
+        String first = transcribeOnce(apiKey, wav, langEnglishName,
+                strictSelectedLanguage, confirmMode, ownVoiceOnly,
+                enrolledPitch, false);
+        if (!first.isEmpty() || !ownVoiceOnly || !ownerEvidence) return first;
+        DiagLog.log("gemini", "주인 목소리 증거가 있어 전사 재시도");
+        return transcribeOnce(apiKey, wav, langEnglishName,
+                strictSelectedLanguage, confirmMode, ownVoiceOnly,
+                enrolledPitch, true);
+    }
+
+    private static String transcribeOnce(String apiKey, byte[] wav,
+                                         String langEnglishName,
+                                         boolean strictSelectedLanguage,
+                                         boolean confirmMode,
+                                         boolean ownVoiceOnly,
+                                         float enrolledPitch,
+                                         boolean forceOwner) throws Exception {
         String langRule = strictSelectedLanguage
             ? "사용자는 " + langEnglishName + "로 말했어. 전사는 반드시 "
                 + langEnglishName + "로만 써. 다른 언어로 번역하지 마. "
@@ -210,6 +274,24 @@ public class GeminiClient {
             + "사용자 명령만 전사해.\n"
             + "- 영상 대사·텔레비전·주변 사람 말소리만 들리고 사용자 명령이 "
             + "없으면 정확히 [NO_SPEECH] 라고만 답해.\n"
+            + (ownVoiceOnly
+                ? "- 내 목소리만 듣기 원칙: 영상, 음악, 주변 사람 대화, "
+                    + "텔레비전, 시끄러운 환경 소리 등 다른 소리는 어떤 "
+                    + "상황에서도 전부 무시해. 오직 폰 주인(가장 가깝고 "
+                    + "또렷한 목소리)의 지시에만 집중해. 다른 소리가 크거나 "
+                    + "겹친다는 이유만으로 주인 명령을 [NO_SPEECH]로 버리지 마."
+                    + (enrolledPitch > 0
+                        ? " 등록된 주인 음높이는 약 " + Math.round(enrolledPitch)
+                            + "Hz야. 비슷한 음높이의 가까운 목소리를 우선하되, "
+                            + "음높이만으로 명령을 버리지는 마."
+                        : "")
+                    + "\n"
+                : "")
+            + (forceOwner
+                ? "- 녹음 시작에서 폰 가까이 주인 목소리 흔적이 확인됐어. "
+                    + "배경 소리와 겹쳐도 주인 명령을 찾아 전사해. 정말로 "
+                    + "주인 지시가 전혀 없을 때만 [NO_SPEECH]라고 답해.\n"
+                : "")
             + "- 결제·삭제·전송 같은 중요한 단어는 실제로 들릴 때만 써. 지어내지 마.\n"
             + "- 말소리가 없거나, 잡음뿐이거나, 지시로 볼 수 없으면 "
             + "정확히 [NO_SPEECH] 라고만 답해.\n"

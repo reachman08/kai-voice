@@ -50,8 +50,11 @@ public class GeminiRecorder {
         public boolean noiseSuppressor = false;
         public boolean echoCanceler = false;
         public boolean gainControl = false;
-        public float baselineRms = 0f;  // 6.2: 말 시작 직전 배경(영상) 소리 수준
-        public float onsetRms = 0f;     // 6.2: 말 시작으로 잡은 프레임 음량
+        public float baselineRms = 0f;  // 말 시작 직전 배경 소리 수준
+        public float onsetRms = 0f;     // 말 시작으로 잡은 프레임 음량
+        public int matchedPitchFrames = 0; // 6.3: 등록 음높이와 가까운 프레임 수
+        public int validPitchFrames = 0;   // 6.3: 음높이를 잰 프레임 수
+        public int otherSoundCandidates = 0; // 6.3: 음높이 미확인 다른 소리 후보 수
     }
 
     /**
@@ -80,6 +83,22 @@ public class GeminiRecorder {
                                          long maxRecordMs, long silenceEndMs,
                                          float targetPitch, LevelListener listener,
                                          Runnable onSpeechOnset) {
+        return recordUtterance(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
+                targetPitch, listener, onSpeechOnset, false);
+    }
+
+    /**
+     * 6.3 "내 목소리만 듣기": 영상·음악·주변 대화·시끄러운 곳에서도
+     * 배경 기준선보다 갑자기 커지는 근접 음성에 집중하고, 등록 음높이가
+     * 있으면 그 음높이와 가까운 후보를 우선한다. 음높이가 확인되지 않은
+     * 후보는 덕킹하지 않지만, 본인 명령을 버리지 않기 위해 녹음/전사는
+     * 계속하고 전사 프롬프트가 다른 소리를 무시하게 한다.
+     */
+    public static Result recordUtterance(AtomicBoolean stop, long waitSpeechMs,
+                                         long maxRecordMs, long silenceEndMs,
+                                         float targetPitch, LevelListener listener,
+                                         Runnable onSpeechOnset,
+                                         boolean ownVoiceOnly) {
         // VOICE_COMMUNICATION은 통화용 잡음 억제/에코 제거가 걸린 소스라
         // 가까운 목소리를 살리는 데 유리하다. 기기마다 음량이 작을 수 있어
         // 마이크 자체가 안 열리면 다음 소스로 재시도한다.
@@ -90,7 +109,7 @@ public class GeminiRecorder {
         Result best = null;
         for (int source : sources) {
             Result r = recordOnce(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
-                    targetPitch, listener, source, onSpeechOnset);
+                    targetPitch, listener, source, onSpeechOnset, ownVoiceOnly);
             if (r.error == OK || r.error == NO_SPEECH || r.error == STOPPED) return r;
             if (best == null || r.maxRms > best.maxRms) best = r;
             if (stop != null && stop.get()) break;
@@ -103,7 +122,8 @@ public class GeminiRecorder {
     private static Result recordOnce(AtomicBoolean stop, long waitSpeechMs,
                                      long maxRecordMs, long silenceEndMs,
                                      float targetPitch, LevelListener listener,
-                                     int source, Runnable onSpeechOnset) {
+                                     int source, Runnable onSpeechOnset,
+                                     boolean ownVoiceOnly) {
         Result result = new Result();
         result.source = source;
         int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
@@ -150,7 +170,9 @@ public class GeminiRecorder {
 
             final int frameSamples = SAMPLE_RATE / 50;      // 20ms 프레임
             final long frameMs = 20;
-            final int preRollFrames = 20;                   // 말 시작 전 0.4초 보관
+            // 내 목소리 모드에서는 다른 소리 후보를 음높이로 확인하는 동안
+            // 첫 음절이 잘리지 않게 프리롤을 0.8초로 늘린다.
+            final int preRollFrames = ownVoiceOnly ? 40 : 20;
             ArrayDeque<short[]> preRoll = new ArrayDeque<>();
             ByteArrayOutputStream pcm = new ByteArrayOutputStream();
 
@@ -173,6 +195,9 @@ public class GeminiRecorder {
             long silenceMs = 0;          // 마지막 말소리 뒤 침묵 시간
             long totalReadMs = 0;
             boolean anySample = false;
+            int otherSoundCandidates = 0;
+            boolean pendingDuck = false; // 음높이 확인 뒤 덕킹할 후보
+            int framesSinceDuckCheck = 0;
 
             short[] frame = new short[frameSamples];
             while (true) {
@@ -197,12 +222,17 @@ public class GeminiRecorder {
                     listener.onLevel(level, (float) rms);
                 }
 
-                // 말소리 판정 (6.2): 배경 기준선보다 갑자기 확 커진 소리만
-                // 명령 시작으로 본다. 영상 속 대화는 기준선에 흡수되고,
-                // 근접 음성은 기준선을 넘어 잡힌다. 조용한 곳에서는 절대
-                // 하한(0.007)만 넘어도 작은 목소리가 잡힌다.
-                double threshold = Math.max(0.007, baseline * 1.8);
-                boolean loud = rms > threshold || rms > 0.07;
+                // 말소리 판정: 배경 기준선보다 갑자기 확 커진 소리만 명령
+                // 시작으로 본다. 영상·음악·주변 대화는 기준선에 흡수되고,
+                // 폰 가까이의 주인 목소리는 기준선을 넘어 잡힌다.
+                // 내 목소리 모드는 기준을 조금 낮춰(1.55배) 배경 위로
+                // 올라오는 근접 음성을 놓치지 않되, 단순히 큰 배경 소리
+                // (0.07 초과)만으로는 시작하지 않는다.
+                double threshold = Math.max(0.007,
+                        baseline * (ownVoiceOnly ? 1.55 : 1.8));
+                boolean loud = rms > threshold
+                        || (ownVoiceOnly && rms >= 0.11 && rms > baseline * 1.25)
+                        || (!ownVoiceOnly && rms > 0.07);
                 if (!speechStarted) {
                     // 말 시작 전에는 프리롤만 보관하고, 배경 수준을 학습한다.
                     // 후보로 큰 소리가 나는 동안에는 기준선을 얼려서,
@@ -219,13 +249,31 @@ public class GeminiRecorder {
                     waitedMs += frameMs;
                     if (loudRun >= 3) {
                         // 말 시작: 프리롤부터 WAV에 넣어 첫 음절이 잘리지 않게.
-                        // 이 순간 영상 소리를 낮추도록(덕킹) 호출 쪽에 알린다.
+                        // 등록 음높이와 가깝거나 아주 근접한 소리면 즉시 다른
+                        // 소리를 덕킹한다. 음높이가 아직 확인되지 않아도 본인
+                        // 명령을 버리지 않기 위해 녹음은 시작하고, 말하는 동안
+                        // 음높이가 확인되면 그때 덕킹한다. 끝까지 확인되지
+                        // 않으면 전사 프롬프트가 다른 소리를 무시한다.
                         speechStarted = true;
                         onsetBaseline = baseline;
                         onsetRms = rms;
                         result.baselineRms = (float) onsetBaseline;
                         result.onsetRms = (float) onsetRms;
-                        if (onSpeechOnset != null) {
+                        boolean duckNow = true;
+                        if (ownVoiceOnly && targetPitch > 0) {
+                            VoicePrint.Result cand = analyzePreRoll(preRoll, targetPitch);
+                            boolean pitchMatch = cand.matchedFrames >= 1
+                                    || (cand.pitch > 0
+                                        && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 6.0);
+                            boolean veryProximal = rms >= Math.max(0.10, baseline * 2.2);
+                            duckNow = pitchMatch || veryProximal;
+                            if (!duckNow) {
+                                otherSoundCandidates++;
+                                pendingDuck = true;
+                                framesSinceDuckCheck = 0;
+                            }
+                        }
+                        if (duckNow && onSpeechOnset != null) {
                             try { onSpeechOnset.run(); } catch (Exception ignored) { }
                         }
                         for (short[] pre : preRoll) writePcm(pcm, pre, pre.length);
@@ -245,7 +293,30 @@ public class GeminiRecorder {
                 // 동안 끊기지 않게 한다 (6.2).
                 writePcm(pcm, frame, n);
                 recordedMs += frameMs;
-                boolean speaking = rms > Math.max(0.006, onsetBaseline * 0.55);
+                if (pendingDuck && ++framesSinceDuckCheck >= 10) {
+                    framesSinceDuckCheck = 0;
+                    VoicePrint.Result cand = new VoicePrint.Result();
+                    byte[] soFar = pcm.toByteArray();
+                    short[] allSamples = pcmToShorts(soFar);
+                    // 최근 0.8초만 분석해 녹음 스레드를 오래 붙잡지 않는다.
+                    int recent = Math.min(allSamples.length, SAMPLE_RATE * 4 / 5);
+                    short[] samples = new short[recent];
+                    System.arraycopy(allSamples, allSamples.length - recent,
+                            samples, 0, recent);
+                    VoicePrint.analyze(samples, samples.length, cand, targetPitch);
+                    boolean pitchMatch = cand.matchedFrames >= 1
+                            || (cand.pitch > 0
+                                && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 6.0);
+                    boolean veryProximal = rms >= Math.max(0.10, onsetBaseline * 2.2);
+                    if (pitchMatch || veryProximal) {
+                        pendingDuck = false;
+                        if (onSpeechOnset != null) {
+                            try { onSpeechOnset.run(); } catch (Exception ignored) { }
+                        }
+                    }
+                }
+                boolean speaking = rms > Math.max(0.006,
+                        onsetBaseline * (ownVoiceOnly ? 0.75 : 0.55));
                 if (speaking) {
                     speechFrames++;
                     silenceMs = 0;
@@ -267,6 +338,7 @@ public class GeminiRecorder {
             result.maxRms = (float) maxRms;
             result.noiseFloor = (float) noiseFloor;
             result.speechMs = speechFrames * frameMs;
+            result.otherSoundCandidates = otherSoundCandidates;
 
             if (result.error == OK) {
                 byte[] pcmBytes = pcm.toByteArray();
@@ -287,6 +359,8 @@ public class GeminiRecorder {
                     VoicePrint.Result vp = new VoicePrint.Result();
                     VoicePrint.analyze(samples, samples.length, vp, targetPitch);
                     result.pitch = vp.pitch;
+                    result.matchedPitchFrames = vp.matchedFrames;
+                    result.validPitchFrames = vp.validFrames;
                 } catch (Exception ignored) { }
             }
             DiagLog.log("rec", "녹음 종료 error=" + result.error
@@ -296,6 +370,9 @@ public class GeminiRecorder {
                     + " noiseFloor=" + String.format(java.util.Locale.US, "%.4f", result.noiseFloor)
                     + " baseline=" + String.format(java.util.Locale.US, "%.4f", result.baselineRms)
                     + " onsetRms=" + String.format(java.util.Locale.US, "%.4f", result.onsetRms)
+                    + " ownVoiceOnly=" + ownVoiceOnly
+                    + " otherSoundCandidates=" + result.otherSoundCandidates
+                    + " matchedPitchFrames=" + result.matchedPitchFrames
                     + " source=" + source
                     + " ns=" + result.noiseSuppressor
                     + " aec=" + result.echoCanceler
@@ -313,6 +390,26 @@ public class GeminiRecorder {
             try { if (agc != null) agc.release(); } catch (Exception ignored) { }
             try { if (rec != null) rec.release(); } catch (Exception ignored) { }
         }
+    }
+
+    /** 프리롤 최근 구간에서 등록 음높이와 가까운 프레임이 있는지 본다 (6.3) */
+    private static VoicePrint.Result analyzePreRoll(ArrayDeque<short[]> preRoll,
+                                                   float targetPitch) {
+        int frames = Math.min(preRoll.size(), 25);   // 최근 0.5초
+        short[] samples = new short[frames * (SAMPLE_RATE / 50)];
+        int skip = preRoll.size() - frames;
+        int pos = 0;
+        int index = 0;
+        for (short[] frame : preRoll) {
+            if (index++ < skip) continue;
+            int n = Math.min(frame.length, samples.length - pos);
+            System.arraycopy(frame, 0, samples, pos, n);
+            pos += n;
+            if (pos >= samples.length) break;
+        }
+        VoicePrint.Result vp = new VoicePrint.Result();
+        if (pos > 0) VoicePrint.analyze(samples, pos, vp, targetPitch);
+        return vp;
     }
 
     /** 프레임 하나를 꽉 채워 읽는다. 중단/오류면 읽은 만큼만 반환. */

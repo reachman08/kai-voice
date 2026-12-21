@@ -108,6 +108,14 @@ public class MainActivity extends Activity {
     private boolean ttsEnabled() { return prefs.getBoolean("tts_enabled", false); }
     private boolean floatingCircle() { return prefs.getBoolean("floating_circle", true); }
     private boolean guardVoice() { return prefs.getBoolean("guard_voice", false); }
+    // 6.3 원칙: 내 목소리는 어떤 상황이든 집중하고 다른 소리는 무시한다.
+    // 기본 켜짐이며, 영상·음악·주변 대화·시끄러운 곳에서도 같은 원칙을
+    // VAD, 덕킹, 전사/교정 프롬프트에 일관되게 적용한다.
+    private boolean ownVoiceOnly() { return prefs.getBoolean("own_voice_only", true); }
+    /** 등록 음높이는 내 목소리만 듣기가 켜져 있으면 별도 스위치 없이 자동 적용 */
+    private float activeTargetPitch() {
+        return (ownVoiceOnly() || guardVoice()) ? enrolledPitch() : -1f;
+    }
     private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
     private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
     private boolean asrCorrect() { return prefs.getBoolean("asr_correct", true); }
@@ -324,6 +332,15 @@ public class MainActivity extends Activity {
         if (!prefs.getBoolean("v51_defaults", false)) {
             if (prefs.getBoolean("onboarded", false)) setListeningHalted(true);
             prefs.edit().putBoolean("v51_defaults", true).apply();
+        }
+        // 6.3 기본값: "내 목소리만 듣기"를 켜서, 등록 음높이가 있으면
+        // 자동 적용하고 다른 소리 때문에 명령을 버리지 않게 한다.
+        if (!prefs.getBoolean("v63_defaults", false)) {
+            prefs.edit()
+                    .putBoolean("own_voice_only", true)
+                    .putBoolean("noisy_rescue", true)
+                    .putBoolean("v63_defaults", true)
+                    .apply();
         }
         instance = this;
         DiagLog.init(this);
@@ -716,6 +733,19 @@ public class MainActivity extends Activity {
         // 소리 구분 보호 카드 (3.0): 영상·주변 소리 오인 방지
         LinearLayout guardCard = card();
         guardCard.addView(label(t("guard_title"), 15, TEXT, true));
+        addGuardSwitch(guardCard, "own_voice_only", "own_voice_only_desc",
+                "own_voice_only", true, () -> {
+                    if (ownVoiceOnly()) mediaPaused.set(false);
+                    refreshVoiceStatus();
+                    DiagLog.log("voice", "내 목소리만 듣기=" + ownVoiceOnly()
+                            + " enrolledPitch=" + Math.round(enrolledPitch()));
+                    // 듣는 중이면 새 원칙으로 바로 다시 듣는다.
+                    if (voiceMode.get() && !running.get() && confirmLatch == null
+                            && !listeningHalted() && !transcribing.get()) {
+                        stopListeningOnly();
+                        restartListening(300);
+                    }
+                });
         addGuardSwitch(guardCard, "guard_media", "guard_media_desc", "guard_media", true, null);
         addGuardSwitch(guardCard, "guard_noise", "guard_noise_desc", "guard_noise", true, null);
         addGuardSwitch(guardCard, "noisy_rescue", "noisy_rescue_desc", "noisy_rescue", true, null);
@@ -1093,7 +1123,10 @@ public class MainActivity extends Activity {
                 .append(" effective=").append(Lang.effectiveTag(langTag()))
                 .append(" halted=").append(listeningHalted())
                 .append(" voiceMode=").append(voiceMode.get())
-                .append(" running=").append(running.get()).append('\n');
+                .append(" running=").append(running.get())
+                .append(" ownVoiceOnly=").append(ownVoiceOnly())
+                .append(" enrolledPitch=").append(Math.round(enrolledPitch()))
+                .append('\n');
         sb.append("mic=").append(checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                         == PackageManager.PERMISSION_GRANTED)
                 .append(" overlay=").append(BubbleService.canShow(this))
@@ -1416,10 +1449,20 @@ public class MainActivity extends Activity {
     private void refreshVoiceStatus() {
         if (voiceStatusView == null) return;
         boolean enrolled = enrolledPitch() > 0;
-        voiceStatusView.setText(enrolled
-                ? String.format(Locale.getDefault(), t("voice_pitch_info"), Math.round(enrolledPitch()))
-                : t("voice_not_enrolled"));
-        voiceStatusView.setTextColor(enrolled ? GREEN : SUB);
+        if (ownVoiceOnly() && enrolled) {
+            voiceStatusView.setText(String.format(Locale.getDefault(),
+                    t("own_voice_status_enrolled"), Math.round(enrolledPitch())));
+            voiceStatusView.setTextColor(GREEN);
+        } else if (ownVoiceOnly()) {
+            voiceStatusView.setText(t("own_voice_status_unenrolled"));
+            voiceStatusView.setTextColor(GREEN);
+        } else {
+            voiceStatusView.setText(enrolled
+                    ? String.format(Locale.getDefault(), t("voice_pitch_info"),
+                            Math.round(enrolledPitch()))
+                    : t("voice_not_enrolled"));
+            voiceStatusView.setTextColor(enrolled ? GREEN : SUB);
+        }
     }
 
     /** 내 목소리 등록: 5초 녹음해 음높이 저장. 실패하면 이유를 알려주고 다시 시도할 수 있다. */
@@ -2091,10 +2134,11 @@ public class MainActivity extends Activity {
     private void checkMediaGuard() {
         if (listeningHalted() || !voiceMode.get() || running.get() || confirmLatch != null) return;
         if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
-        if (geminiAudio()) {
-            // 6.2: 직접 녹음+Gemini 전사에서는 영상 재생 중에도 계속 듣는다.
-            // 영상 대사는 VAD 기준선과 전사 프롬프트로 걸러내고,
-            // 근접 음성이 잡히면 덕킹으로 영상 소리를 낮춘다.
+        if (ownVoiceOnly() || geminiAudio()) {
+            // 6.3: 내 목소리만 듣기가 켜져 있으면 영상·음악·주변 대화 중에도
+            // 듣기를 멈추지 않는다. 다른 소리는 VAD 기준선/등록 음높이/
+            // 전사 프롬프트로 무시하고, 근접 음성이 잡히면 덕킹한다.
+            // 직접 녹음+Gemini 전사 경로도 같은 원칙이다 (6.2).
             if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
             return;
         }
@@ -2161,16 +2205,19 @@ public class MainActivity extends Activity {
             ui.postDelayed(this::maybeResumeListening, 500);
             return;
         }
-        if (confirmLatch == null && guardMedia() && !mediaListen() && otherMediaPlaying()) {
-            mediaPaused.set(true);          // 영상 소리 중에는 듣지 않음
+        if (!ownVoiceOnly() && confirmLatch == null && guardMedia()
+                && !mediaListen() && otherMediaPlaying()) {
+            mediaPaused.set(true);          // 영상 소리 중에는 듣지 않음 (구 방식)
             checkMediaGuard();
             return;
         }
-        if (confirmLatch == null && guardVoice() && enrolledPitch() > 0
-                && !voiceGatePassed.get()) {
-            doVoiceGate();                  // 내 목소리 확인 관문
+        if (!ownVoiceOnly() && confirmLatch == null && guardVoice()
+                && enrolledPitch() > 0 && !voiceGatePassed.get()) {
+            doVoiceGate();                  // 내 목소리 확인 관문 (구 방식)
             return;
         }
+        // 6.3: 폴백 인식기에서도 다른 소리가 나면 덕킹해 내 목소리에 집중한다.
+        if (ownVoiceOnly() && otherMediaPlaying()) requestListenDuck();
         if (recognizer == null) {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
@@ -2204,6 +2251,7 @@ public class MainActivity extends Activity {
                     muteRecognizerBeep(900);   // 종료 삐 소리 억제
                 }
                 @Override public void onError(int error) {
+                    abandonListenDuck("recognizerError");
                     noteMicSessionEnd("error:" + error);
                     asrSessionActive.set(false);
                     DiagLog.log("asr", "onError code=" + error
@@ -2283,6 +2331,7 @@ public class MainActivity extends Activity {
                     onSilentFail();
                 }
                 @Override public void onResults(Bundle results) {
+                    abandonListenDuck("recognizerResults");
                     noteVoiceActivity("results", sessionMaxRms);
                     noteMicSessionEnd("results");
                     busyFails = 0;
@@ -2463,6 +2512,8 @@ public class MainActivity extends Activity {
                 + " lang=" + Lang.effectiveTag(langTag())
                 + " fg=" + foreground.get() + " confirm=" + confirming
                 + " mediaPlaying=" + otherMediaPlaying()
+                + " ownVoiceOnly=" + ownVoiceOnly()
+                + " enrolledPitch=" + Math.round(enrolledPitch())
                 + " 무음연속=" + silentFails);
         showListening();
         // 확인 대답은 짧게(대기 10초/최대 6초/침묵 0.9초),
@@ -2473,7 +2524,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             GeminiRecorder.Result r = GeminiRecorder.recordUtterance(
                     recorderStop, waitMs, maxMs, silenceMs,
-                    guardVoice() ? enrolledPitch() : -1f,
+                    activeTargetPitch(),
                     (level, rms) -> {
                         sessionRmsSamples++;
                         float rmsDb = rms > 0.0001f
@@ -2485,7 +2536,8 @@ public class MainActivity extends Activity {
                         }
                         setEqLevel01(level, rms);
                     },
-                    this::requestListenDuck);   // 6.2: 근접 음성 순간 영상 덕킹
+                    this::requestListenDuck,   // 근접 음성 순간 다른 소리 덕킹
+                    ownVoiceOnly());
             listening.set(false);
             asrSessionActive.set(false);
             handleRecordedUtterance(apiKey, r, confirming);
@@ -2549,14 +2601,22 @@ public class MainActivity extends Activity {
         }
         busyFails = 0;
         noteVoiceActivity("rec-speech", sessionMaxRms);
-        // 내 목소리 확인이 켜져 있으면, 녹음한 발화 자체의 음높이로 판정한다.
-        // 예전처럼 관문에서 따로 녹음해 두 번 말하게 하지 않는다.
-        if (!confirming && guardVoice() && enrolledPitch() > 0 && r.pitch > 0) {
+        // 6.3: 등록 음높이는 내 목소리만 듣기가 켜져 있으면 자동 적용한다.
+        // 다만 음높이는 우선순위 증거로만 쓰고, 시끄러운 곳에서 추정이
+        // 흔들렸다는 이유만으로 본인 명령을 버리지 않는다. 전사 프롬프트가
+        // 가장 가깝고 또렷한 주인 목소리를 골라 다른 소리를 무시한다.
+        // 엄격한 음높이 차단은 내 목소리 모드를 끄고 구 확인 스위치를
+        // 켠 경우에만 유지한다.
+        if (enrolledPitch() > 0 && r.pitch > 0) {
             double diff = VoicePrint.semitoneDiff(enrolledPitch(), r.pitch);
-            DiagLog.log("voice", "발화 음높이 판정 pitch=" + Math.round(r.pitch)
+            DiagLog.log("voice", "발화 음높이 우선순위 pitch=" + Math.round(r.pitch)
                     + " enrolled=" + Math.round(enrolledPitch())
-                    + " diffSemitones=" + String.format(Locale.US, "%.1f", diff));
-            if (!VoicePrint.matches(enrolledPitch(), r.pitch) && diff > 6.0) {
+                    + " diffSemitones=" + String.format(Locale.US, "%.1f", diff)
+                    + " matchedFrames=" + r.matchedPitchFrames
+                    + " validFrames=" + r.validPitchFrames
+                    + " ownVoiceOnly=" + ownVoiceOnly());
+            if (!ownVoiceOnly() && !confirming && guardVoice()
+                    && !VoicePrint.matches(enrolledPitch(), r.pitch) && diff > 6.0) {
                 abandonListenDuck("voiceMismatch");
                 appendLog("🚫 " + t("voice_mismatch"));
                 addBubble(t("voice_mismatch"), false);
@@ -2574,9 +2634,16 @@ public class MainActivity extends Activity {
             String text = null;
             String errorMsg = null;
             try {
+                double pitchDiff = (enrolledPitch() > 0 && r.pitch > 0)
+                        ? VoicePrint.semitoneDiff(enrolledPitch(), r.pitch) : -1;
+                boolean ownerEvidence = ownVoiceOnly()
+                        && (r.matchedPitchFrames >= 2
+                            || (pitchDiff >= 0 && pitchDiff <= 6.0)
+                            || r.onsetRms >= Math.max(0.09f, r.baselineRms * 2.4f));
                 text = GeminiClient.transcribe(apiKey, wav,
                         Lang.englishNameFor(langTag()),
-                        Lang.isExplicit(langTag()), confirming);
+                        Lang.isExplicit(langTag()), confirming,
+                        ownVoiceOnly(), enrolledPitch(), ownerEvidence);
             } catch (Exception e) {
                 errorMsg = e.getMessage() != null ? e.getMessage() : t("recog_error");
             }
@@ -2784,7 +2851,7 @@ public class MainActivity extends Activity {
         if (confirmLatch != null) {
             // 영상 소리가 나는 중의 "예"는 내 대답으로 치지 않음 (버튼으로는 가능).
             // 단, Gemini 전사는 배경 대사를 걸러낸 결과라 허용한다 (6.2).
-            if (!viaGemini && guardMedia() && otherMediaPlaying()) {
+            if (!ownVoiceOnly() && !viaGemini && guardMedia() && otherMediaPlaying()) {
                 appendLog("🔇 " + t("media_paused"));
                 restartListeningForConfirm();
                 return;
@@ -2806,7 +2873,8 @@ public class MainActivity extends Activity {
             handleMediaCommand(text, mediaCmd);
             return;
         }
-        if (!viaGemini && mediaListen() && guardMedia() && otherMediaPlaying()) {
+        if (!ownVoiceOnly() && !viaGemini && mediaListen()
+                && guardMedia() && otherMediaPlaying()) {
             appendLog("🔇 " + t("media_only") + " (" + text + ")");
             setStatus(t("media_only"));
             long now = System.currentTimeMillis();
@@ -2851,7 +2919,7 @@ public class MainActivity extends Activity {
                 }
             }
             if ((tooShort || unclear || shortUnclear) && !hasClearAlternative) {
-                if (noisyRescue() && commandLike) {
+                if (ownVoiceOnly() || (noisyRescue() && commandLike)) {
                     // 시끄러운 환경에서는 신뢰도가 낮아도 명령 후보를 버리지 않는다.
                     // 아래에서 AI 교정으로 살리고, 키가 없으면 들은 대로 실행한다.
                     noiseSuspect = true;
@@ -2950,7 +3018,8 @@ public class MainActivity extends Activity {
                         || detectedLangTag.isEmpty()
                         ? null : Lang.englishNameFor(detectedLangTag);
                 String out = GeminiClient.correctCommand(apiKey, texts, scores,
-                        history, Lang.englishNameFor(langTag()), detectedName, strict);
+                        history, Lang.englishNameFor(langTag()), detectedName, strict,
+                        ownVoiceOnly(), enrolledPitch());
                 if (out != null && !out.trim().isEmpty()) corrected = out.trim();
             } catch (Exception e) {
                 appendLog("✏️ 후보 교정 실패, 들은 대로 실행해요.");
