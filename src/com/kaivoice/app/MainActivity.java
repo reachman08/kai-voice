@@ -3020,6 +3020,9 @@ public class MainActivity extends Activity {
             String text = null;
             String errorMsg = null;
             boolean emptyRetried = false;
+            // 7.3: 전사 503 등 서버 일시 오류면 같은 녹음으로 재시도한다.
+            // 녹음을 버리고 다시 말하게 하지 않는다.
+            for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 text = GeminiClient.transcribe(apiKey, wav,
                         Lang.englishNameFor(langTag()),
@@ -3042,8 +3045,21 @@ public class MainActivity extends Activity {
                     DiagLog.log("rec", "빈 전사 재시도 결과 text="
                             + (text == null ? "(null)" : text));
                 }
+                errorMsg = null;
+                break;
             } catch (Exception e) {
                 errorMsg = e.getMessage() != null ? e.getMessage() : t("recog_error");
+                boolean retryable = errorMsg.contains("503")
+                        || errorMsg.contains("500") || errorMsg.contains("502")
+                        || errorMsg.contains("504")
+                        || errorMsg.contains("서버가 잠시 바빠요");
+                if (!retryable || attempt >= 2) break;
+                DiagLog.log("rec", "전사 서버 오류 같은 녹음 재시도 attempt="
+                        + (attempt + 1) + " error=" + errorMsg);
+                appendLog("🔁 AI 서버가 바빠서 같은 녹음으로 다시 들어요…");
+                try { Thread.sleep(attempt == 0 ? 1200 : 2500); }
+                catch (InterruptedException ignored) { break; }
+            }
             }
             transcribing.set(false);
             // 전사하는 동안 사용자가 멈췄으면(팝업 끄기/종료) 실행하지 않는다
@@ -3572,6 +3588,13 @@ public class MainActivity extends Activity {
             appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + text);
             showHeardBubbleOnce(text);
         }
+        // 7.3: 가운데/보이는 화면 재생은 일반 미디어 재생 키나
+        // 에이전트 루프로 새지 않게, 여기서 먼저 로컬 처리한다.
+        if (isCenterVideoGoal(text)) {
+            silentFails = 0;
+            voiceGatePassed.set(false);
+            if (handleCenterVideoGoal(text)) return;
+        }
         int mediaCmd = MediaControl.parse(text);
         if (mediaCmd != MediaControl.NONE) {
             if (isDuplicateCommand(text)) {
@@ -3698,33 +3721,56 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    /** 7.2: 유튜브에서 "지금 보이는 화면 열어줘/재생해줘"인지 */
+    /**
+     * 7.3: "가운데/보이는 화면 재생" 모든 표현 변형과
+     * "유튜브 열어서 가운데 보이는 화면 재생해줘" 복합 지시인지.
+     * "가운데 화면", "앞에 보이는 가운데 화면"처럼 가운데/중앙/중간/
+     * 보이는 + 화면/영상이면, 유튜브 앞 화면 감지가 실패해도
+     * 에이전트로 넘기지 않고 로컬 가운데 영상 클릭으로 처리한다.
+     * (순서 실행이 유튜브를 먼저 열어준다.)
+     */
     private boolean isCenterVideoGoal(String goal) {
-        if (goal == null || !youtubeForeground()) return false;
+        if (goal == null) return false;
         String compact = goal.trim().toLowerCase(Locale.ROOT)
                 .replaceAll("[\\s\\p{Punct}]+", "");
-        boolean target = containsAnyLower(compact,
-                "지금보이는화면", "지금화면", "현재화면", "보이는화면",
-                "이화면", "이영상", "가운데영상", "화면가운데",
-                "currentvideo", "thisvideo", "centervideo");
-        if (!target) return false;
         if (containsAnyLower(compact, "어때", "보고답", "설명해", "분석해")) {
             return false;   // 비전 질문은 기존 경로
         }
-        return containsAnyLower(compact,
-                "열어", "재생", "틀어", "눌러", "클릭", "켜줘",
+        boolean verb = containsAnyLower(compact,
+                "열어", "재생", "틀어", "눌러", "클릭", "켜줘", "켜",
                 "open", "play", "tap");
+        if (!verb) return false;
+        boolean screenOrVideo = containsAnyLower(compact,
+                "화면", "영상", "동영상", "video", "screen");
+        boolean strongCenter = screenOrVideo && containsAnyLower(compact,
+                "가운데", "중앙", "중간", "보이는", "앞에보이는",
+                "center", "middle", "infront", "onscreen");
+        if (strongCenter) return true;
+        // 약한 표현(이 화면/지금 화면)은 유튜브 맥락에서만
+        if (!youtubeForeground() && !isYouTubeGoal(goal)) return false;
+        return containsAnyLower(compact,
+                "지금보이는화면", "지금화면", "현재화면", "보이는화면",
+                "이화면", "이영상", "currentvideo", "thisvideo");
     }
 
     /**
-     * 7.2: 유튜브 화면 가운데 영상을 직접 눌러 연다. 에이전트가
-     * "이미 열려 있다"며 아무것도 안 하는 일을 막는다.
-     * 재생 지시면 클릭 후 재생, 열기만이면 일시정지 상태로 둔다.
+     * 7.3: 복합 지시를 순서대로 로컬 실행한다.
+     * 유튜브가 안 열려 있으면 먼저 열고, 화면이 뜰 때까지 기다린 뒤
+     * 가운데 영상을 눌러 재생/열기한다. 완료 말풍선은 실제 동작
+     * (유튜브 표시 + 클릭, 재생 지시면 재생 시작) 확인 후에만 띄우고,
+     * 실패하면 이유를 말풍선으로 보여준다.
      */
     private boolean handleCenterVideoGoal(String goal) {
         if (!isCenterVideoGoal(goal)) return false;
         PilotAccessibilityService svc = PilotAccessibilityService.instance;
-        if (svc == null) return false;
+        if (svc == null) {
+            String msg = t("need_a11y");
+            setStatus(msg);
+            addBubble(msg, false);
+            DiagLog.log("media", "가운데 영상 실패: 접근성 없음 goal=" + goal);
+            if (voiceMode.get() && !listeningHalted()) restartListening(900);
+            return true;
+        }
         if (!running.compareAndSet(false, true)) {
             addBubble(t("already_running"), false);
             restartListening(1500);
@@ -3732,38 +3778,97 @@ public class MainActivity extends Activity {
         }
         boolean play = hasPlayInstruction(goal)
                 || goal.replaceAll("[\\s\\p{Punct}]+", "").contains("재생");
+        currentGoal = goal;
         stopListeningOnly();
         saveHistory(goal);
         showHeardBubbleOnce(goal);
         setEq(EqualizerView.THINKING);
         setStatus(t("running"));
         appendLog("▶ " + goal);
-        DiagLog.log("media", "가운데 영상 로컬 처리 play=" + play + " goal=" + goal);
+        DiagLog.log("media", "가운데 영상 로컬 처리 play=" + play
+                + " youtubeForeground=" + youtubeForeground()
+                + " goal=" + goal);
+        mediaSuppressAutoResume = true;
         if (play) {
             clearYouTubePausedHold("centerVideoPlay");
-            mediaSuppressAutoResume = true;
-        } else {
-            mediaSuppressAutoResume = true;
-            startYouTubePausedHold("centerVideoOpen", 120000, false);
         }
         new Thread(() -> {
-            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int cx = dm.widthPixels / 2;
-            int cy = (int) (dm.heightPixels * 0.45f);
-            boolean ok = svc.tap(cx, cy);
-            DiagLog.log("media", "가운데 영상 클릭 ok=" + ok
-                    + " x=" + cx + " y=" + cy);
-            if (ok && play) {
-                try { Thread.sleep(900); } catch (InterruptedException ignored) { }
-                MediaControl.send(this, MediaControl.PLAY);
+            String failReason = null;
+            boolean ok = false;
+            try {
+                // 1) 유튜브 열기 (이미 떠 있으면 건너뜀)
+                if (!youtubeForeground()) {
+                    boolean launched = openApp("유튜브");
+                    DiagLog.log("media", "복합 지시: 유튜브 열기 launched="
+                            + launched);
+                    long deadline = System.currentTimeMillis() + 8000;
+                    while (!youtubeForeground()
+                            && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(300);
+                    }
+                    if (!youtubeForeground()) {
+                        failReason = t("center_video_fail_open");
+                    } else {
+                        Thread.sleep(1500);   // 화면/썸네일 로딩 대기
+                    }
+                }
+                if (failReason == null) {
+                    if (!play) {
+                        startYouTubePausedHold("centerVideoOpen", 120000, false);
+                    }
+                    // 2) 가운데 영상 클릭
+                    android.util.DisplayMetrics dm =
+                            getResources().getDisplayMetrics();
+                    int cx = dm.widthPixels / 2;
+                    int cy = (int) (dm.heightPixels * 0.45f);
+                    boolean tapped = svc.tap(cx, cy);
+                    DiagLog.log("media", "가운데 영상 클릭 ok=" + tapped
+                            + " x=" + cx + " y=" + cy);
+                    if (!tapped) {
+                        failReason = t("center_video_fail_tap");
+                    } else if (play) {
+                        // 3) 재생 시작 확인 후에만 완료
+                        Thread.sleep(900);
+                        if (!otherMediaPlayingRaw()) {
+                            MediaControl.send(this, MediaControl.PLAY);
+                        }
+                        long deadline = System.currentTimeMillis() + 3500;
+                        boolean playing = otherMediaPlayingRaw();
+                        while (!playing
+                                && System.currentTimeMillis() < deadline) {
+                            Thread.sleep(350);
+                            playing = otherMediaPlayingRaw();
+                            if (!playing
+                                    && System.currentTimeMillis() > deadline - 1500) {
+                                MediaControl.send(this, MediaControl.PLAY);
+                            }
+                        }
+                        DiagLog.log("media", "가운데 영상 재생 확인 playing="
+                                + playing);
+                        if (playing) ok = true;
+                        else failReason = t("center_video_fail_play");
+                    } else {
+                        Thread.sleep(700);
+                        ok = youtubeForeground();
+                        if (!ok) failReason = t("center_video_fail_open");
+                    }
+                }
+            } catch (InterruptedException e) {
+                failReason = t("center_video_fail_tap");
+            } catch (Exception e) {
+                DiagLog.log("media", "가운데 영상 예외: " + e.getMessage());
+                failReason = t("center_video_fail_tap");
             }
             running.set(false);
+            final boolean finalOk = ok;
             String msg = ok ? t(play ? "center_video_played"
-                    : "center_video_opened") : t("not_heard");
+                    : "center_video_opened")
+                    : (failReason != null ? failReason
+                            : t("center_video_fail_tap"));
             ui.post(() -> {
                 setStatus(msg);
                 if (!ttsEnabled()) {
-                    setEq(ok ? EqualizerView.IDLE : EqualizerView.ERROR);
+                    setEq(finalOk ? EqualizerView.IDLE : EqualizerView.ERROR);
                 }
             });
             appendLog((ok ? "✅ " : "❌ ") + msg);
@@ -4744,6 +4849,8 @@ public class MainActivity extends Activity {
         // 앱 열기 등 다른 목표에서 자동으로 내리지 않는다.
         boolean scrollAllowed = scrollDirection(goal) != 0;
         int scrollCount = 0;
+        int executedOkCount = 0;      // 7.3: 동작 없이 done 방지
+        int emptyDoneCount = 0;
         int blockedScrollCount = 0;
         int blockedActionCount = 0;
         for (int step = 1; step <= MAX_STEPS; step++) {
@@ -4882,6 +4989,39 @@ public class MainActivity extends Activity {
             history.append(step).append(":").append(type).append(" ").append(reason);
 
             if ("done".equals(type)) {
+                // 7.3: 아무 동작도 안 했는데 완료라고 하면 완료 말풍선을
+                // 띄우지 않는다. 한 번은 실제로 실행하라고 되돌리고,
+                // 또 그러면 실패 이유를 보여준다.
+                if (executedOkCount == 0) {
+                    emptyDoneCount++;
+                    DiagLog.log("agent", "동작 없는 done 차단 count="
+                            + emptyDoneCount + " goal=" + goal);
+                    if (emptyDoneCount >= 2) {
+                        return "❌ 실제로 동작하지 못해서 완료하지 않았어요. "
+                                + "앱 화면을 열어 둔 채 다시 말씀해 주세요.";
+                    }
+                    history.append(step).append(":done (차단됨: 아직 아무 "
+                            + "동작도 실행하지 않았다. done 하지 말고 목표를 "
+                            + "실제로 실행하는 동작을 골라라); ");
+                    Thread.sleep(300);
+                    continue;
+                }
+                // 7.3: 재생 지시인데 실제로 재생 중이 아니면 click 후
+                // done 환각으로 완료 말풍선을 띄우지 않는다.
+                if (hasPlayInstruction(goal) && !otherMediaPlayingRaw()) {
+                    emptyDoneCount++;
+                    DiagLog.log("agent", "재생 안 됐는데 done 차단 count="
+                            + emptyDoneCount + " goal=" + goal);
+                    if (emptyDoneCount >= 2) {
+                        return "❌ 영상을 눌렀지만 재생이 시작되지 않았어요. "
+                                + "다시 말씀해 주세요.";
+                    }
+                    history.append(step).append(":done (차단됨: 재생 지시인데 "
+                            + "아직 재생 중이 아니다. 가운데 영상을 눌러 "
+                            + "재생을 시작해라); ");
+                    Thread.sleep(300);
+                    continue;
+                }
                 appendLog("✅ " + t("done"));
                 return t("done");
             }
@@ -4898,6 +5038,7 @@ public class MainActivity extends Activity {
             setStatus(t("running") + " (" + step + ")");
             if (isScrollAction(type, action)) scrollCount++;
             boolean ok = execute(svc, type, action);
+            if (ok) executedOkCount++;
             if (ok && largeAction) {
                 // 다른 앱/미디어/시스템 화면으로 이동하면 이전 영상은
                 // 명령이 끝난 뒤 자동 재개하지 않는다.
