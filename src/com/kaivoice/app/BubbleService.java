@@ -15,6 +15,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -23,6 +24,8 @@ import android.widget.Toast;
  *
  * - 동그라미: 영상 속 작은 원형 버튼처럼 다른 앱 위에 항상 떠 있다.
  *   탭하면 KaiVoice가 열리며 듣기 시작, 드래그로 이동, 길게 누르면 숨김.
+ * - ✕ 종료 버튼 (4.5): 동그라미 오른쪽 위에 붙어 있고, 누르면 듣기를 멈추고
+ *   팝업이 사라진다. 드래그하면 동그라미와 함께 이동한다.
  * - 말풍선: KaiVoice의 대답을 음성이 아니라 말풍선으로 보여준다.
  *   내 지시는 파란색(오른쪽), AI 대답은 흰색(왼쪽).
  *
@@ -37,6 +40,7 @@ public class BubbleService extends Service {
 
     private WindowManager wm;
     private TextView bubble;
+    private FrameLayout circleBox;   // 동그라미 + ✕ 버튼을 함께 담는 상자
     private TextView circle;
     private WindowManager.LayoutParams circleLp;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -113,7 +117,11 @@ public class BubbleService extends Service {
     private void showCircleView() {
         ui.post(() -> {
             try {
-                if (circle != null) return;   // 이미 떠 있음
+                if (circleBox != null) return;   // 이미 떠 있음
+
+                // 동그라미(56dp) + 오른쪽 위 ✕ 버튼(30dp)을 담는 72dp 상자.
+                // ✕는 실수로 눌리지 않게 동그라미와 살짝 겹쳐 바깥쪽에 둔다.
+                circleBox = new FrameLayout(this);
                 circle = new TextView(this);
                 circle.setText("🎙");
                 circle.setTextSize(24);
@@ -127,17 +135,51 @@ public class BubbleService extends Service {
                 circle.setBackground(bg);
                 circle.setElevation(dp(6));
                 circle.setContentDescription("KaiVoice");
+                FrameLayout.LayoutParams circleParams =
+                        new FrameLayout.LayoutParams(dp(56), dp(56));
+                circleParams.gravity = Gravity.BOTTOM | Gravity.START;
+                circleBox.addView(circle, circleParams);
 
-                circleLp = overlayParams(dp(56), dp(56));
+                TextView closeBtn = new TextView(this);
+                closeBtn.setText("✕");
+                closeBtn.setTextSize(15);
+                closeBtn.setGravity(Gravity.CENTER);
+                closeBtn.setTextColor(Color.WHITE);
+                GradientDrawable closeBg = new GradientDrawable();
+                closeBg.setShape(GradientDrawable.OVAL);
+                closeBg.setColor(Color.parseColor("#DC2626"));
+                closeBg.setStroke(dp(2), Color.WHITE);
+                closeBtn.setBackground(closeBg);
+                closeBtn.setElevation(dp(8));
+                closeBtn.setContentDescription("KaiVoice 종료");
+                FrameLayout.LayoutParams closeParams =
+                        new FrameLayout.LayoutParams(dp(30), dp(30));
+                closeParams.gravity = Gravity.TOP | Gravity.END;
+                circleBox.addView(closeBtn, closeParams);
+                closeBtn.setOnClickListener(v -> {
+                    // 듣기 중지 + 실행 중단 + 팝업 숨김 (소리 없이)
+                    getSharedPreferences("kaivoice", MODE_PRIVATE).edit()
+                            .putBoolean("circle_dismissed", true).apply();
+                    MainActivity.stopFromPopup();
+                    hideCircleView();
+                    hideBubbleOnly();
+                    Toast.makeText(BubbleService.this,
+                            "KaiVoice 듣기를 멈췄어요. 다시 쓰려면 KaiVoice 앱을 여세요.",
+                            Toast.LENGTH_SHORT).show();
+                    stopIfIdle();
+                });
+
+                circleLp = overlayParams(dp(72), dp(72));
                 circleLp.gravity = Gravity.TOP | Gravity.START;
                 // 마지막 위치 기억 (없으면 오른쪽 중간쯤)
                 android.content.SharedPreferences prefs =
                         getSharedPreferences("kaivoice", MODE_PRIVATE);
                 int screenW = getResources().getDisplayMetrics().widthPixels;
                 int screenH = getResources().getDisplayMetrics().heightPixels;
-                circleLp.x = prefs.getInt("circle_x", screenW - dp(72));
+                circleLp.x = prefs.getInt("circle_x", screenW - dp(88));
                 circleLp.y = prefs.getInt("circle_y", screenH / 3);
 
+                // 드래그/탭/길게 누르기는 동그라미에서 받는다 (✕와 함께 이동)
                 circle.setOnTouchListener(new View.OnTouchListener() {
                     private int startX, startY;
                     private float touchX, touchY;
@@ -162,7 +204,7 @@ public class BubbleService extends Service {
                                 if (moved) {
                                     circleLp.x = startX + dx;
                                     circleLp.y = startY + dy;
-                                    try { windowManager().updateViewLayout(circle, circleLp); }
+                                    try { windowManager().updateViewLayout(circleBox, circleLp); }
                                     catch (Exception ignored) { }
                                 }
                                 return true;
@@ -195,7 +237,7 @@ public class BubbleService extends Service {
                         }
                     }
                 });
-                windowManager().addView(circle, circleLp);
+                windowManager().addView(circleBox, circleLp);
             } catch (Exception ignored) { }
         });
     }
@@ -203,8 +245,9 @@ public class BubbleService extends Service {
     private void hideCircleView() {
         ui.post(() -> {
             try {
-                if (circle != null && wm != null) wm.removeView(circle);
+                if (circleBox != null && wm != null) wm.removeView(circleBox);
             } catch (Exception ignored) { }
+            circleBox = null;
             circle = null;
             circleLp = null;
         });
@@ -245,7 +288,7 @@ public class BubbleService extends Service {
                 bubble.setText((mine ? "🗣 " : "🤖 ") + text);
                 WindowManager.LayoutParams lp =
                         (WindowManager.LayoutParams) bubble.getLayoutParams();
-                if (circle != null && circleLp != null) {
+                if (circleBox != null && circleLp != null) {
                     // 동그라미 근처(위쪽)에 말풍선 표시
                     lp.gravity = Gravity.TOP | Gravity.START;
                     int screenW = getResources().getDisplayMetrics().widthPixels;
@@ -276,7 +319,7 @@ public class BubbleService extends Service {
     /** 동그라미도 말풍선도 없으면 서비스 종료 */
     private void stopIfIdle() {
         ui.postDelayed(() -> {
-            if (circle == null && bubble == null) stopSelf();
+            if (circleBox == null && bubble == null) stopSelf();
         }, 300);
     }
 
@@ -287,9 +330,10 @@ public class BubbleService extends Service {
             if (bubble != null && wm != null) wm.removeView(bubble);
         } catch (Exception ignored) { }
         try {
-            if (circle != null && wm != null) wm.removeView(circle);
+            if (circleBox != null && wm != null) wm.removeView(circleBox);
         } catch (Exception ignored) { }
         bubble = null;
+        circleBox = null;
         circle = null;
         super.onDestroy();
     }
