@@ -57,7 +57,7 @@ public class GeminiRecorder {
         public int otherSoundCandidates = 0; // 6.3: 음높이 미확인 다른 소리 후보 수
         public boolean onsetDetected = false; // 6.4: VAD가 말 시작을 잡았는지
         public long onsetWaitMs = -1;         // 6.4: 듣기 시작부터 onset까지
-        public boolean mediaDuckedAtStart = false; // 6.4: 시작 시점 덕킹 여부
+        public boolean mediaPausedAtStart = false; // 6.5: 시작 시점 미디어 일시정지(또는 덕킹) 여부
     }
 
     /**
@@ -115,7 +115,7 @@ public class GeminiRecorder {
                                          float targetPitch, LevelListener listener,
                                          Runnable onSpeechOnset,
                                          boolean ownVoiceOnly,
-                                         boolean mediaDuckedAtStart) {
+                                         boolean mediaPausedAtStart) {
         // VOICE_COMMUNICATION은 통화용 잡음 억제/에코 제거가 걸린 소스라
         // 가까운 목소리를 살리는 데 유리하다. 기기마다 음량이 작을 수 있어
         // 마이크 자체가 안 열리면 다음 소스로 재시도한다.
@@ -127,7 +127,7 @@ public class GeminiRecorder {
         for (int source : sources) {
             Result r = recordOnce(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
                     targetPitch, listener, source, onSpeechOnset, ownVoiceOnly,
-                    mediaDuckedAtStart);
+                    mediaPausedAtStart);
             if (r.error == OK || r.error == NO_SPEECH || r.error == STOPPED) return r;
             if (best == null || r.maxRms > best.maxRms) best = r;
             if (stop != null && stop.get()) break;
@@ -142,10 +142,10 @@ public class GeminiRecorder {
                                      float targetPitch, LevelListener listener,
                                      int source, Runnable onSpeechOnset,
                                      boolean ownVoiceOnly,
-                                     boolean mediaDuckedAtStart) {
+                                     boolean mediaPausedAtStart) {
         Result result = new Result();
         result.source = source;
-        result.mediaDuckedAtStart = mediaDuckedAtStart;
+        result.mediaPausedAtStart = mediaPausedAtStart;
         int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuf <= 0) return result;
@@ -251,13 +251,13 @@ public class GeminiRecorder {
                 // 6.4: 시작 시점 덕킹으로 영상 소리가 낮아진 상태에서는
                 // 기준선 대비 1.28배, 40ms(2프레임)만 이어져도 짧은
                 // "일시정지/멈춰" 명령 시작으로 잡는다.
-                double onsetRatio = mediaDuckedAtStart ? 1.28
+                double onsetRatio = mediaPausedAtStart ? 1.28
                         : (ownVoiceOnly ? 1.55 : 1.8);
-                double threshold = Math.max(mediaDuckedAtStart ? 0.005 : 0.007,
+                double threshold = Math.max(mediaPausedAtStart ? 0.005 : 0.007,
                         baseline * onsetRatio);
                 boolean loud = rms > threshold
-                        || (ownVoiceOnly && rms >= (mediaDuckedAtStart ? 0.055 : 0.11)
-                            && rms > baseline * (mediaDuckedAtStart ? 1.12 : 1.25))
+                        || (ownVoiceOnly && rms >= (mediaPausedAtStart ? 0.055 : 0.11)
+                            && rms > baseline * (mediaPausedAtStart ? 1.12 : 1.25))
                         || (!ownVoiceOnly && rms > 0.07);
                 if (!speechStarted) {
                     // 말 시작 전에는 프리롤만 보관하고, 배경 수준을 학습한다.
@@ -273,7 +273,7 @@ public class GeminiRecorder {
                         noiseFloor = baseline;
                     }
                     waitedMs += frameMs;
-                    if (loudRun >= (mediaDuckedAtStart ? 2 : 3)) {
+                    if (loudRun >= (mediaPausedAtStart ? 2 : 3)) {
                         // 말 시작: 프리롤부터 WAV에 넣어 첫 음절이 잘리지 않게.
                         // 등록 음높이와 가깝거나 아주 근접한 소리면 즉시 다른
                         // 소리를 덕킹한다. 음높이가 아직 확인되지 않아도 본인
@@ -288,7 +288,7 @@ public class GeminiRecorder {
                         result.baselineRms = (float) onsetBaseline;
                         result.onsetRms = (float) onsetRms;
                         boolean duckNow = true;
-                        if (ownVoiceOnly && targetPitch > 0 && !mediaDuckedAtStart) {
+                        if (ownVoiceOnly && targetPitch > 0 && !mediaPausedAtStart) {
                             VoicePrint.Result cand = analyzePreRoll(preRoll, targetPitch);
                             boolean pitchMatch = cand.matchedFrames >= 1
                                     || (cand.pitch > 0
@@ -343,8 +343,8 @@ public class GeminiRecorder {
                         }
                     }
                 }
-                boolean speaking = rms > Math.max(mediaDuckedAtStart ? 0.004 : 0.006,
-                        onsetBaseline * (mediaDuckedAtStart ? 0.55
+                boolean speaking = rms > Math.max(mediaPausedAtStart ? 0.004 : 0.006,
+                        onsetBaseline * (mediaPausedAtStart ? 0.55
                                 : (ownVoiceOnly ? 0.75 : 0.55)));
                 if (speaking) {
                     speechFrames++;
@@ -355,13 +355,13 @@ public class GeminiRecorder {
                     noiseFloor = noiseFloor * 0.98 + rms * 0.02;
                 }
                 if (silenceMs >= silenceEndMs
-                        && speechFrames * frameMs >= (mediaDuckedAtStart ? 120 : 240)) {
+                        && speechFrames * frameMs >= (mediaPausedAtStart ? 120 : 240)) {
                     result.error = OK;
                     break;
                 }
                 if (recordedMs >= maxRecordMs) {
                     result.error = speechFrames * frameMs
-                            >= (mediaDuckedAtStart ? 120 : 240) ? OK : NO_SPEECH;
+                            >= (mediaPausedAtStart ? 120 : 240) ? OK : NO_SPEECH;
                     break;
                 }
             }
@@ -402,7 +402,7 @@ public class GeminiRecorder {
                     + " baseline=" + String.format(java.util.Locale.US, "%.4f", result.baselineRms)
                     + " onsetRms=" + String.format(java.util.Locale.US, "%.4f", result.onsetRms)
                     + " ownVoiceOnly=" + ownVoiceOnly
-                    + " mediaDuckedAtStart=" + mediaDuckedAtStart
+                    + " mediaPausedAtStart=" + mediaPausedAtStart
                     + " onsetDetected=" + result.onsetDetected
                     + " onsetWaitMs=" + result.onsetWaitMs
                     + " otherSoundCandidates=" + result.otherSoundCandidates
