@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** 화면을 세세하게 읽고 터치/제스처/입력/시스템 동작을 대신 실행하는 서비스 */
@@ -436,6 +437,73 @@ public class PilotAccessibilityService extends AccessibilityService {
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             collectByText(node.getChild(i), labels, out, depth + 1);
+        }
+    }
+
+
+    /**
+     * 7.7: 화면 중앙에 가장 가까운 큰 클릭 가능 요소(영상 카드/썸네일)
+     * 후보 중심 좌표를 가까운 순서로 반환한다. 고정 좌표(45%)는
+     * 레이아웃마다 썸네일이 아래에 있어 빗나갔다 (7.6 로그).
+     */
+    public synchronized List<int[]> centerVideoCandidates() {
+        List<int[]> out = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return out;
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int w = dm.widthPixels, h = dm.heightPixels;
+            List<Rect> rects = new ArrayList<>();
+            collectLargeClickable(root, rects, 0, w, h);
+            final int cx = w / 2, cy = h / 2;
+            Collections.sort(rects, (a, b) -> {
+                double da = Math.hypot(a.centerX() - cx, (a.centerY() - cy) * 1.4);
+                double db = Math.hypot(b.centerX() - cx, (b.centerY() - cy) * 1.4);
+                return Double.compare(da, db);
+            });
+            for (Rect r : rects) {
+                boolean dup = false;
+                for (int[] c : out) {
+                    if (Math.abs(c[0] - r.centerX()) < w * 0.2
+                            && Math.abs(c[1] - r.centerY()) < h * 0.12) {
+                        dup = true; break;
+                    }
+                }
+                if (!dup) out.add(new int[]{r.centerX(), r.centerY(),
+                        r.width(), r.height()});
+                if (out.size() >= 5) break;
+            }
+            DiagLog.log("a11y", "가운데 영상 후보 " + out.size() + "개");
+        } catch (Exception e) {
+            DiagLog.log("a11y", "가운데 영상 후보 실패: " + e.getMessage());
+        }
+        return out;
+    }
+
+    private void collectLargeClickable(AccessibilityNodeInfo node,
+                                       List<Rect> out, int depth,
+                                       int w, int h) {
+        if (node == null || depth > 40 || out.size() > 60) return;
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        // 영상 카드/썸네일: 넓고(화면 55% 이상) 높이가 충분하며
+        // 상단 칩/하단 내비게이션이 아닌 영역
+        boolean large = b.width() >= w * 0.55
+                && b.height() >= h * 0.08 && b.height() <= h * 0.5
+                && b.centerY() > h * 0.12 && b.centerY() < h * 0.88;
+        if (large && node.isVisibleToUser()) {
+            if (node.isClickable()) {
+                out.add(new Rect(b));
+            } else {
+                AccessibilityNodeInfo cur = node.getParent();
+                for (int i = 0; i < 4 && cur != null; i++) {
+                    if (cur.isClickable()) { out.add(new Rect(b)); break; }
+                    cur = cur.getParent();
+                }
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectLargeClickable(node.getChild(i), out, depth + 1, w, h);
         }
     }
 

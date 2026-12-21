@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
     private final AtomicBoolean voiceMode = new AtomicBoolean(false);   // 자동 청취 켜짐
     private final AtomicBoolean listening = new AtomicBoolean(false);
     private volatile CountDownLatch confirmLatch;
+    private volatile String riskyConfirmedGoal = "";
     private volatile Boolean confirmAnswer;
     private volatile AlertDialog confirmDialog;
     // 소리 구분 보호 (3.0)
@@ -3888,16 +3889,46 @@ public class MainActivity extends Activity {
                     if (!play) {
                         startYouTubePausedHold("centerVideoOpen", 120000, false);
                     }
-                    // 2) 가운데 영상 클릭
+                    // 2) 가운데 영상 클릭 (7.7: 고정 좌표 대신 접근성
+                    // 트리에서 중앙에 가장 가까운 큰 영상 카드 후보를
+                    // 순서대로 눌러 본다. 7.6 로그에서 썸네일이 고정
+                    // 좌표보다 아래에 있어 빗나갔다.)
                     android.util.DisplayMetrics dm =
                             getResources().getDisplayMetrics();
-                    int cx = dm.widthPixels / 2;
-                    int cy = (int) (dm.heightPixels * 0.45f);
-                    boolean tapped = svc.tap(cx, cy);
-                    DiagLog.log("media", "가운데 영상 클릭 ok=" + tapped
-                            + " x=" + cx + " y=" + cy);
+                    java.util.List<int[]> cands = svc.centerVideoCandidates();
+                    if (cands.isEmpty()) {
+                        cands.add(new int[]{dm.widthPixels / 2,
+                                (int) (dm.heightPixels * 0.45f), 0, 0});
+                        DiagLog.log("media", "가운데 영상 후보 없음, 고정 좌표 사용");
+                    }
+                    boolean tapped = false;
+                    boolean playingNow = false;
+                    for (int ci = 0; ci < cands.size() && !playingNow; ci++) {
+                        int[] c = cands.get(ci);
+                        boolean t1 = svc.tap(c[0], c[1]);
+                        tapped = tapped || t1;
+                        DiagLog.log("media", "가운데 영상 후보 클릭 idx=" + ci
+                                + " ok=" + t1 + " x=" + c[0] + " y=" + c[1]
+                                + " w=" + c[2] + " h=" + c[3]);
+                        if (!play) break;
+                        long dl = System.currentTimeMillis() + 2500;
+                        while (System.currentTimeMillis() < dl) {
+                            Thread.sleep(400);
+                            if (otherMediaPlayingRaw()) { playingNow = true; break; }
+                        }
+                        DiagLog.log("media", "가운데 영상 후보 재생 확인 idx="
+                                + ci + " playing=" + playingNow);
+                        if (!playingNow && ci + 1 < cands.size()) {
+                            // 다음 후보로 넘어가기 전 재생 키 한 번
+                            MediaControl.send(this, MediaControl.PLAY);
+                            Thread.sleep(700);
+                            playingNow = otherMediaPlayingRaw();
+                        }
+                    }
                     if (!tapped) {
                         failReason = t("center_video_fail_tap");
+                    } else if (play && playingNow) {
+                        ok = true;
                     } else if (play) {
                         // 3) 재생 시작 확인 후에만 완료.
                         // 7.6: 클릭 후에도 playing=false면 재생 키를
@@ -3911,7 +3942,7 @@ public class MainActivity extends Activity {
                                     + step + " playing=" + playing);
                             if (playing) break;
                             if (step == 3) {
-                                boolean retap = svc.tap(cx, cy);
+                                boolean retap = svc.tap(cands.get(0)[0], cands.get(0)[1]);
                                 DiagLog.log("media",
                                         "가운데 영상 재클릭 ok=" + retap);
                             } else {
@@ -3965,7 +3996,62 @@ public class MainActivity extends Activity {
         return true;
     }
 
+
+    /**
+     * 7.7: 검색어 지시는 검색으로 처리한다. 유튜브 화면에서 동사 없는
+     * 명사구("로또 1등 후기")를 말하면 그 검색어로 유튜브 검색을 열고,
+     * "○○ 검색해줘"도 마찬가지다. 예전에는 에이전트로 가서 엉뚱하게
+     * 동작하거나 삭제 확인을 반복했다 (7.6 로그).
+     */
+    private boolean handleSearchGoal(String goal) {
+        if (goal == null) return false;
+        String g = goal.trim();
+        String query = null;
+        String[] suffixes = {"검색해줘", "검색해 주세요", "검색해",
+                "찾아줘", "찾아 주세요"};
+        for (String suf : suffixes) {
+            if (g.endsWith(suf) && g.length() > suf.length()) {
+                query = g.substring(0, g.length() - suf.length()).trim()
+                        .replaceFirst("^유튜브에서\\s*", "").trim();
+                break;
+            }
+        }
+        if (query == null && youtubeForeground() && !isExplicitVoiceCommand(g)
+                && !g.contains("?") && g.length() >= 2 && g.length() <= 40
+                && MediaControl.parse(g) == MediaControl.NONE
+                && !MediaControl.isPausePriority(g)
+                && scrollDirection(g) == 0 && !isCenterVideoGoal(g)) {
+            query = g.replaceAll("[.。]+$", "").trim();
+        }
+        if (query == null || query.isEmpty()) return false;
+        currentGoal = goal;
+        showHeardBubbleOnce(goal);
+        saveHistory(goal);
+        DiagLog.log("search", "유튜브 검색 query=" + query);
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://www.youtube.com/results?search_query="
+                            + android.net.Uri.encode(query)));
+            i.setPackage("com.google.android.youtube");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            DiagLog.log("search", "검색 열기 실패: " + e.getMessage());
+            return false;
+        }
+        startYouTubePausedHold("searchGoal", 60000, false);
+        String msg = "🔍 '" + query + "' 검색했어요.";
+        appendLog(msg);
+        setStatus(msg);
+        addBubble(msg, false);
+        speak(msg);
+        silentFails = 0;
+        restartListening(1500);
+        return true;
+    }
+
     private void dispatchCommand(String text) {
+        if (handleSearchGoal(text)) return;
         if (handleSkipGoal(text)) return;
         if (handleCenterVideoGoal(text)) return;
         if (isDuplicateCommand(text)) return;
@@ -4136,6 +4222,7 @@ public class MainActivity extends Activity {
         // 글자로 직접 입력한 명령은 사용자의 명시적 지시다.
         if (isDuplicateCommand(goal)) return;
         showHeardBubbleOnce(goal);
+        if (handleSearchGoal(goal)) return;
         if (MediaControl.isPausePriority(goal)) {
             handleMediaCommand(goal, MediaControl.PAUSE);
             return;
@@ -5131,7 +5218,9 @@ public class MainActivity extends Activity {
                 appendLog("❌ " + reason);
                 return t("not_heard");
             }
-            if (isRisky(action) && guardRisky()) {
+            // 7.7: 같은 목표에서는 위험 동작 확인을 한 번만 묻는다.
+            if (isRisky(action) && guardRisky()
+                    && !goal.equals(riskyConfirmedGoal)) {
                 if (!confirmRiskyByVoice(reason)) {
                     appendLog("⏹ " + t("no"));
                     return t("no");
@@ -5192,7 +5281,9 @@ public class MainActivity extends Activity {
         ui.post(() -> { if (confirmDialog != null) confirmDialog.dismiss(); });
         DiagLog.log("confirm", "위험 동작 확인 answered=" + answered
                 + " yes=" + Boolean.TRUE.equals(confirmAnswer));
-        return answered && Boolean.TRUE.equals(confirmAnswer);
+        boolean yes = answered && Boolean.TRUE.equals(confirmAnswer);
+        if (yes) riskyConfirmedGoal = currentGoal;
+        return yes;
     }
 
     private void answerConfirm(boolean yes) {
