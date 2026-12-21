@@ -76,3 +76,16 @@ plainly what is unverified — do not send silently.
 - [ ] Scroll/swipe: cursor travels to the start point and follows the path.
 - [ ] Cursor overlay is not touchable, does not block the click, fades
       out when idle, and reappears at its last position for the next move.
+
+## 7.9 additions (from 7.8 log, 2026-12-22 00:52–00:55 JST)
+- [ ] Control-verb sentences (닫아/종료/재생/일시정지/뒤로/홈/스크롤)
+      are never treated as a YouTube search query, on any entry path
+      (heard candidates, AI correction, typed input, agent entry).
+- [ ] "유튜브 닫아줘" / "앱 닫아" / "검색이 아니고 유튜브 닫아"
+      pause media and go Home locally; no search is opened.
+- [ ] "앞에 보이는 화면 재생" (bare 재생 ending) plays the centre
+      video locally; it is not searched.
+- [ ] "뒤로 가기" executes exactly one local back action; the agent
+      loop also caps back/home at once per goal.
+- [ ] Search still works for explicit "○○ 검색해줘" and pure noun
+      phrases ("로또 1등 후기") with no control words.

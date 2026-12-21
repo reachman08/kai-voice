@@ -3220,6 +3220,8 @@ public class MainActivity extends Activity {
         if (MediaControl.isPausePriority(text)) return true;   // 6.8 최우선
         if (Lang.isStopWord(text)) return true;
         if (isPureScrollGoal(text)) return true;
+        // 7.9: 제어 동사가 들어간 문장은 명시 지시다. 검색어로 오인 금지.
+        if (isControlCommand(text)) return true;
         if (containsAnyLower(x,
                 "이 사진 어때", "사진 어때", "이 가게 맛집", "맛집이야",
                 "화면 보고", "이 화면 어때", "지금 화면 어때",
@@ -3537,6 +3539,10 @@ public class MainActivity extends Activity {
             appendLog("🗣 이렇게 들었어요, 실행해볼게요: " + text);
             showHeardBubbleOnce(text);
         }
+        // 7.9: 닫기/뒤로 가기는 검색·에이전트보다 먼저 로컬 1회 실행.
+        if (isCloseAppGoal(text) || isBackGoal(text)) {
+            if (handleCloseOrBackGoal(text)) return;
+        }
         // 7.4: 스킵 버튼도 에이전트 없이 로컬로 찾아 누른다.
         if (isSkipGoal(text)) {
             silentFails = 0;
@@ -3699,7 +3705,9 @@ public class MainActivity extends Activity {
         // 없어도 화면/영상 재생 지시는 로컬 처리한다. 예전에는 이
         // 표현이 에이전트로 새서 hold에 막혀 재생이 안 됐다.
         boolean playVerb = containsAnyLower(compact,
-                "재생해", "재생하", "틀어", "play", "再生", "播放");
+                "재생해", "재생하", "틀어", "play", "再生", "播放")
+                // 7.9: "앞에 보이는 화면 재생"처럼 재생으로 끝나는 짧은 지시
+                || compact.endsWith("재생");
         if (playVerb && !containsAnyLower(compact, "음악", "노래", "music", "song")) {
             return true;
         }
@@ -3997,6 +4005,108 @@ public class MainActivity extends Activity {
     }
 
 
+
+    /** 7.9: 공백/문장부호 제거 + 소문자 */
+    private String compactGoal(String goal) {
+        return goal == null ? "" : goal.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", "");
+    }
+
+    /**
+     * 7.9: 제어 동사가 들어간 문장인지. 이런 문장은 절대 검색어로
+     * 취급하지 않는다. 7.8 로그에서 "유튜브 닫아줘", "앱 닫아",
+     * "앞에 보이는 화면 재생"이 검색창에 그대로 입력됐다.
+     */
+    private boolean isControlCommand(String goal) {
+        if (goal == null || isQuotedMention(goal)) return false;
+        String c = compactGoal(goal);
+        if (c.isEmpty() || c.length() > 80) return false;
+        return containsAnyLower(c,
+                "닫아", "닫어", "닫아줘", "닫아주세요", "종료해", "종료해줘",
+                "앱종료", "유튜브종료", "끝내줘", "나가줘", "나가기",
+                "뒤로가", "뒤로가기", "뒤로", "홈으로", "홈화면", "홈에가",
+                "재생", "일시정지", "멈춰", "정지해", "스크롤", "내려줘",
+                "올려줘", "아래로내려", "위로올려", "열어줘", "열어주세요",
+                "켜줘", "꺼줘", "눌러줘", "스킵", "건너뛰", "다음곡",
+                "다음영상", "이전곡", "이전영상", "검색해줘", "검색해",
+                "찾아줘", "보여줘", "틀어줘",
+                "close", "exit", "goback", "gohome", "homescreen",
+                "play", "pause", "scroll", "open", "skip", "next", "previous",
+                "閉じて", "終了して", "戻って", "再生", "一時停止", "ホーム",
+                "关闭", "退出", "返回", "播放", "暂停", "主页");
+    }
+
+    /** 7.9: 앱/유튜브 닫기 지시인지 (KaiVoice 자체 종료와 구분) */
+    private boolean isCloseAppGoal(String goal) {
+        if (goal == null || isQuotedMention(goal)) return false;
+        String c = compactGoal(goal);
+        if (c.isEmpty() || c.length() > 60) return false;
+        // "검색이 아니고 유튜브 닫아" 같은 정정 문장도 닫기로 본다.
+        boolean closeVerb = containsAnyLower(c,
+                "닫아줘", "닫아주세요", "닫아라", "닫어줘", "닫어주세요",
+                "종료해줘", "종료해주세요", "종료해라", "끝내줘", "나가줘",
+                "close", "exit", "閉じて", "終了して", "关闭", "退出");
+        boolean closeEnd = c.endsWith("닫아") || c.endsWith("닫어")
+                || c.endsWith("종료") || c.endsWith("나가");
+        if (!closeVerb && !closeEnd) return false;
+        // 짧은 단독 지시("닫아", "앱 닫아")이거나 대상이 분명할 때만.
+        return c.length() <= 24
+                || containsAnyLower(c, "유튜브", "youtube", "앱", "화면",
+                        "창", "검색창", "app", "アプリ", "应用");
+    }
+
+    /** 7.9: 뒤로 가기 지시인지 */
+    private boolean isBackGoal(String goal) {
+        if (goal == null || isQuotedMention(goal)) return false;
+        String c = compactGoal(goal);
+        return c.equals("뒤로") || c.equals("뒤로가") || c.equals("뒤로가기")
+                || c.equals("뒤로가줘") || c.equals("뒤로가주세요")
+                || c.equals("이전화면") || c.equals("이전화면으로")
+                || c.equals("이전화면으로가") || c.equals("back")
+                || c.equals("goback") || c.equals("戻って") || c.equals("返回");
+    }
+
+    /**
+     * 7.9: 닫기/뒤로 가기는 에이전트·검색으로 보내지 않고 로컬로
+     * 딱 한 번만 실행한다. 뒤로 가기를 에이전트에 맡기면 같은
+     * 동작을 여러 번 반복했다 (7.8 로그).
+     */
+    private boolean handleCloseOrBackGoal(String goal) {
+        boolean close = isCloseAppGoal(goal);
+        boolean back = !close && isBackGoal(goal);
+        if (!close && !back) return false;
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        currentGoal = goal;
+        showHeardBubbleOnce(goal);
+        saveHistory(goal);
+        silentFails = 0;
+        voiceGatePassed.set(false);
+        mediaSuppressAutoResume = true;
+        String msg;
+        boolean ok;
+        if (close) {
+            // 유튜브/앱 닫기 = 재생 멈추고 홈으로 나가기.
+            MediaControl.send(this, MediaControl.PAUSE);
+            clearYouTubePausedHold("closeAppGoal");
+            ok = svc != null && svc.pressHome();
+            msg = ok ? "앱을 닫고 홈으로 나갔어요."
+                    : "앱을 닫지 못했어요. 화면 조작(접근성)을 확인해 주세요.";
+            DiagLog.log("control", "앱 닫기 로컬 실행 ok=" + ok + " goal=" + goal);
+        } else {
+            ok = svc != null && svc.pressBack();
+            msg = ok ? "뒤로 갔어요."
+                    : "뒤로 가지 못했어요. 화면 조작(접근성)을 확인해 주세요.";
+            DiagLog.log("control", "뒤로 가기 로컬 1회 ok=" + ok + " goal=" + goal);
+        }
+        appendLog((ok ? "✅ " : "❌ ") + msg);
+        setStatus(msg);
+        addBubble(msg, false);
+        finishListenMedia(close ? "closeAppGoal" : "backGoal");
+        speak(msg);
+        if (voiceMode.get() && !listeningHalted()) restartListening(900);
+        return true;
+    }
+
     /**
      * 7.7: 검색어 지시는 검색으로 처리한다. 유튜브 화면에서 동사 없는
      * 명사구("로또 1등 후기")를 말하면 그 검색어로 유튜브 검색을 열고,
@@ -4005,6 +4115,11 @@ public class MainActivity extends Activity {
      */
     private boolean handleSearchGoal(String goal) {
         if (goal == null) return false;
+        // 7.9: 제어 동사가 있으면 검색 금지. 명시 검색 지시라도
+        // 검색어 자체에 제어 동사가 섞이면 제어 명령으로 본다.
+        if (isControlCommand(goal)
+                && !compactGoal(goal).contains("검색해")
+                && !compactGoal(goal).contains("찾아줘")) return false;
         String g = goal.trim();
         String query = null;
         String[] suffixes = {"검색해줘", "검색해 주세요", "검색해",
@@ -4024,6 +4139,7 @@ public class MainActivity extends Activity {
             query = g.replaceAll("[.。]+$", "").trim();
         }
         if (query == null || query.isEmpty()) return false;
+        if (isControlCommand(query)) return false;   // 7.9
         currentGoal = goal;
         showHeardBubbleOnce(goal);
         saveHistory(goal);
@@ -4051,9 +4167,11 @@ public class MainActivity extends Activity {
     }
 
     private void dispatchCommand(String text) {
-        if (handleSearchGoal(text)) return;
+        // 7.9: 제어 명령 우선. 검색은 맨 뒤.
+        if (handleCloseOrBackGoal(text)) return;
         if (handleSkipGoal(text)) return;
         if (handleCenterVideoGoal(text)) return;
+        if (handleSearchGoal(text)) return;
         if (isDuplicateCommand(text)) return;
         boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
                 && PilotAccessibilityService.instance != null;
@@ -4130,6 +4248,8 @@ public class MainActivity extends Activity {
                     handleMediaCommand(goal, MediaControl.PAUSE);
                     return;
                 }
+                // 7.9: 교정 결과도 제어 명령 먼저 (검색 오인 방지)
+                if (handleCloseOrBackGoal(goal)) return;
                 // 7.4: 교정 결과가 화면/영상 재생·스킵이면 로컬 처리 먼저
                 if (handleSkipGoal(goal)) return;
                 if (handleCenterVideoGoal(goal)) return;
@@ -4222,6 +4342,7 @@ public class MainActivity extends Activity {
         // 글자로 직접 입력한 명령은 사용자의 명시적 지시다.
         if (isDuplicateCommand(goal)) return;
         showHeardBubbleOnce(goal);
+        if (handleCloseOrBackGoal(goal)) return;
         if (handleSearchGoal(goal)) return;
         if (MediaControl.isPausePriority(goal)) {
             handleMediaCommand(goal, MediaControl.PAUSE);
@@ -4927,6 +5048,8 @@ public class MainActivity extends Activity {
     private void runCommand(String goal, boolean bubbleShown,
                             boolean explicitInput) {
         currentGoal = goal;
+        // 7.9: 닫기/뒤로 가기는 어떤 경로로 와도 로컬 1회만.
+        if (handleCloseOrBackGoal(goal)) return;
         // 6.8: 유튜브를 여는 지시면 재생 지시가 없는 한 일시정지 상태로
         // 둔다. 이미 열려 있어 자동재생 중이어도 눌러서 멈춘다.
         if (isYouTubeOpenWithoutPlay(goal)) {
@@ -4949,6 +5072,8 @@ public class MainActivity extends Activity {
         if (handleVisionGoal(goal, bubbleShown)) return;
         // 6.1: 순수 스크롤은 API 키 없이도 한 번만 바로 실행
         if (isPureScrollGoal(goal)) { handleScrollCommand(goal, bubbleShown); return; }
+        // 7.9: 검색은 제어 명령을 모두 거친 뒤에만 (명시 검색/순수 명사구).
+        if (handleSearchGoal(goal)) return;
         String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
             setEq(EqualizerView.WARN);
@@ -5043,6 +5168,7 @@ public class MainActivity extends Activity {
         int emptyDoneCount = 0;
         int blockedScrollCount = 0;
         int blockedActionCount = 0;
+        int backHomeCount = 0;   // 7.9: 뒤로/홈 반복 방지
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (stopRequested.get()) {
                 appendLog("⏹ " + t("stopped"));
@@ -5227,8 +5353,19 @@ public class MainActivity extends Activity {
                     return t("no");
                 }
             }
+            // 7.9: 뒤로 가기/홈은 한 목표에서 한 번만. 에이전트가
+            // 화면이 바뀔 때마다 같은 동작을 반복하던 문제 방지.
+            if (("back".equals(type) || "home".equals(type))
+                    && backHomeCount >= 1
+                    && !containsAnyLower(goal, "두번", "두 번", "2번",
+                            "twice", "二回", "两次")) {
+                DiagLog.log("agent", "뒤로/홈 반복 차단 type=" + type
+                        + " goal=" + goal);
+                return t("done");
+            }
             setStatus(t("running") + " (" + step + ")");
             if (isScrollAction(type, action)) scrollCount++;
+            if ("back".equals(type) || "home".equals(type)) backHomeCount++;
             boolean ok = execute(svc, type, action);
             if (ok) executedOkCount++;
             if (ok && largeAction) {
