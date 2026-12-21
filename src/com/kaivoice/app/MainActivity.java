@@ -144,7 +144,6 @@ public class MainActivity extends Activity {
     private TextView partialView, micLevelView, langInfoView;   // 4.8 인식 표시
     private EqualizerView eqView;   // 메인 화면 이퀄라이저 (5.0 세그먼트)
     private EqualizerView headerEq; // 헤더 로고 이퀄라이저 (같은 상태로 움직임)
-    private LinearLayout chatLayout;
     private Button micButton, stopButton;
     private EditText keyInput, commandInput;
     // 5.2: API 키 저장 상태를 분명히 보여주는 표시와 버튼
@@ -202,7 +201,7 @@ public class MainActivity extends Activity {
     private final Runnable unmuteMusicRunnable = this::unmuteMusicOnly;
     private volatile long lastMediaOnlyBubbleAt = 0;
     // 5.4: 진단 기록 표시, 인식기 바쁨 연속 횟수(무한 재시작 방지), 확인 듣기 시도 횟수
-    private TextView diagView, batteryStatusView;
+    private TextView diagView;
     private volatile int busyFails = 0;
     // 5.5: 인식 세션 중복 시작 방지 + 재시작 횟수 진단
     private final AtomicBoolean asrSessionActive = new AtomicBoolean(false);
@@ -432,7 +431,6 @@ public class MainActivity extends Activity {
         refreshA11yStatus();
         refreshKeyStatus();
         refreshDiagView();
-        refreshBatteryStatus();   // 5.2: 저장된 키 상태를 항상 분명히 표시
         BubbleService.hideCircle(this);   // 앱 화면에서는 팝업을 숨김 (다른 앱 위에서만 표시)
         // 5.1: 멈춰 둔 상태에서는 앱을 다시 열어도 자동으로 듣지 않는다.
         // 팝업을 눌러서 연 경우(listen=true)만 사용자가 시작을 누른 것으로 본다.
@@ -635,15 +633,6 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(26)));
         statusCard.addView(micLevelView);
         root.addView(statusCard);
-
-        // 대화 말풍선 카드 (내 지시=오른쪽 파란색, AI 대답=왼쪽 흰색)
-        LinearLayout chatCard = card();
-        chatCard.addView(label("💬 " + t("chat"), 13, SUB, true));
-        chatLayout = new LinearLayout(this);
-        chatLayout.setOrientation(LinearLayout.VERTICAL);
-        chatLayout.setPadding(0, dp(8), 0, 0);
-        chatCard.addView(chatLayout);
-        root.addView(chatCard);
 
         // 음성 카드 (버튼은 보조: 듣기 시작/멈추기)
         LinearLayout voiceCard = card();
@@ -983,30 +972,10 @@ public class MainActivity extends Activity {
         circleDesc.setPadding(0, dp(4), 0, 0);
         v42Card.addView(circleDesc);
 
-        Switch islandSwitch = new Switch(this);
-        islandSwitch.setText("🏝️ 다이나믹 아일랜드 말풍선");
-        islandSwitch.setTextSize(16); islandSwitch.setTextColor(TEXT);
-        islandSwitch.setTypeface(Typeface.DEFAULT_BOLD);
-        islandSwitch.setChecked(prefs.getBoolean("bubble_island", true));
-        islandSwitch.setPadding(0, dp(16), 0, 0);
-        islandSwitch.setOnCheckedChangeListener((b, checked) -> {
-            prefs.edit().putBoolean("bubble_island", checked).apply();
-            toast(checked
-                    ? "카메라 아래에서 알약이 펼쳐지는 말풍선으로 바꿨어요."
-                    : "기존 만화 말풍선으로 바꿨어요.");
-            // 미리보기: 지금 바로 어떻게 보이는지 보여준다
-            if (BubbleService.canShow(this)) {
-                BubbleService.show(this, checked
-                        ? "이렇게 카메라 아래에서 펼쳐져요."
-                        : "이렇게 만화 말풍선으로 나와요.", false);
-            }
-        });
-        v42Card.addView(islandSwitch);
-        TextView islandDesc = label("켜져 있으면(기본) 대답 말풍선이 아이폰 다이나믹 아일랜드처럼 "
-                + "화면 위쪽 카메라 아래에서 검은 알약 모양으로 부드럽게 펼쳐져요. "
-                + "글이 길면 알약이 아래로 늘어나고, 끝나면 작게 줄어들며 사라져요. "
-                + "끄면 예전처럼 팝업 옆 만화 말풍선으로 나와요.", 13, SUB, false);
-        islandDesc.setPadding(0, dp(4), 0, 0);
+        TextView islandDesc = label("대답 말풍선은 화면 위쪽 카메라에 가깝게 "
+                + "다이나믹 아일랜드 모양으로만 나와요. 아래쪽 말풍선은 없어요. "
+                + "글이 길면 알약이 아래로 늘어나고, 끝나면 작게 줄어들며 사라져요.", 13, SUB, false);
+        islandDesc.setPadding(0, dp(12), 0, 0);
         v42Card.addView(islandDesc);
 
         Switch ttsSwitch = new Switch(this);
@@ -1070,21 +1039,12 @@ public class MainActivity extends Activity {
         addGuardSwitch(v48Card, "asr_correct", "asr_correct_desc", "asr_correct", true, null);
         root.addView(v48Card);
 
-        // 5.4 카드: 진단 기록 + 삼성 절전 대응 (배터리 최적화 제외)
+        // 진단 기록 카드 (7.5: 배터리 절전 항목 제거)
         LinearLayout diagCard = card();
         diagCard.addView(label(t("diag_title"), 15, TEXT, true));
         TextView diagDesc = label(t("diag_desc"), 13, SUB, false);
         diagDesc.setPadding(0, dp(6), 0, 0);
         diagCard.addView(diagDesc);
-        batteryStatusView = label("", 14, TEXT, true);
-        batteryStatusView.setPadding(0, dp(12), 0, 0);
-        diagCard.addView(batteryStatusView);
-        Button batteryBtn = primaryButton(t("battery_btn"), BLUE);
-        batteryBtn.setOnClickListener(v -> requestBatteryExemption());
-        diagCard.addView(batteryBtn);
-        TextView batteryDesc = label(t("battery_desc"), 13, SUB, false);
-        batteryDesc.setPadding(0, dp(4), 0, 0);
-        diagCard.addView(batteryDesc);
         diagView = label("", 12, SUB, false);
         diagView.setPadding(dp(12), dp(10), dp(12), dp(10));
         diagView.setBackground(rounded(Color.parseColor("#F8FAFC"), 12));
@@ -1109,7 +1069,6 @@ public class MainActivity extends Activity {
         diagCard.addView(diagClear);
         root.addView(diagCard);
         refreshDiagView();
-        refreshBatteryStatus();
 
         TextView footer = label(t("footer"), 12, SUB, false);
         footer.setGravity(Gravity.CENTER);
@@ -1165,37 +1124,6 @@ public class MainActivity extends Activity {
             return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
         } catch (Exception e) {
             return false;
-        }
-    }
-
-    private void refreshBatteryStatus() {
-        if (batteryStatusView == null) return;
-        boolean exempt = batteryExempt();
-        ui.post(() -> {
-            if (batteryStatusView == null) return;
-            batteryStatusView.setText(exempt ? t("battery_on") : t("battery_off"));
-            batteryStatusView.setTextColor(exempt ? GREEN : RED);
-        });
-    }
-
-    /** 삼성 절전 정책 대응: 배터리 최적화 제외 요청, 안 되면 설정 목록으로 */
-    private void requestBatteryExemption() {
-        DiagLog.log("battery", "최적화 제외 요청 exempt=" + batteryExempt());
-        if (batteryExempt()) {
-            toast(t("battery_on"));
-            return;
-        }
-        try {
-            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:" + getPackageName()));
-            startActivity(i);
-        } catch (Exception e) {
-            try {
-                startActivity(new Intent(
-                        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-            } catch (Exception ignored) {
-                toast(t("battery_desc"));
-            }
         }
     }
 
@@ -2296,13 +2224,6 @@ public class MainActivity extends Activity {
         setEq(EqualizerView.LISTENING);   // 초록색으로 시작 (5.3)
         setStatus(t("popup_on"));
         startKeepAliveSafely();   // 다른 앱으로 나가도 듣기 유지 (5.3)
-        // 7.2: batteryExempt=false면 절전이 듣기를 죽일 수 있어 한 번만 안내
-        if (!batteryExempt()
-                && !prefs.getBoolean("battery_bubble_shown_72", false)) {
-            prefs.edit().putBoolean("battery_bubble_shown_72", true).apply();
-            DiagLog.log("battery", "최적화 제외 꺼짐 안내 말풍선 표시");
-            addBubble(t("battery_bubble"), false);
-        }
         restartListening(300);
     }
 
@@ -5401,48 +5322,12 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 대화 말풍선 추가 (4.6: 만화 말풍선).
-     * AI 대답은 왼쪽에 KaiVoice 아이콘이 붙고 꼬리가 아이콘을 가리킨다.
-     * 내 지시는 오른쪽 파란 말풍선에 오른쪽 꼬리. 오버레이에도 표시.
+     * 대화 말풍선 추가 (7.5).
+     * 아래쪽/앱 안 말풍선 없이 상단 다이나믹 아일랜드에만 표시한다.
      */
     private void addBubble(String text, boolean mine) {
         if (text == null || text.isEmpty()) return;
         BubbleService.show(this, text, mine);
-        ui.post(() -> {
-            if (chatLayout == null) return;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(mine ? Gravity.END : Gravity.START);
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT);
-            rowLp.setMargins(0, dp(3), 0, dp(3));
-            row.setLayoutParams(rowLp);
-
-            SpeechBubbleTextView b = new SpeechBubbleTextView(this);
-            b.setText(text);
-            b.setTextSize(14.5f);
-            b.setTextColor(mine ? Color.WHITE : TEXT);
-            b.setBubbleStyle(!mine,
-                    mine ? BLUE : Color.parseColor("#EEF2FF"),
-                    mine ? Color.TRANSPARENT : Color.parseColor("#E0E7FF"));
-            int screenW = getResources().getDisplayMetrics().widthPixels;
-            b.setMaxWidth(screenW - dp(150));
-            b.setElevation(dp(1));
-
-            if (!mine) {
-                KaiAvatarView avatar = new KaiAvatarView(this);
-                LinearLayout.LayoutParams avLp =
-                        new LinearLayout.LayoutParams(dp(34), dp(30));
-                avLp.setMargins(0, dp(2), dp(4), 0);
-                row.addView(avatar, avLp);
-                row.addView(b);
-            } else {
-                row.addView(b);
-            }
-            chatLayout.addView(row);
-            while (chatLayout.getChildCount() > 30) chatLayout.removeViewAt(0);
-        });
     }
 
     // ---------- 도우미 ----------
@@ -5475,6 +5360,12 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String msg) {
-        ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+        // 7.5: 아래쪽 토스트 말풍선 대신 상단 다이나믹 아일랜드로 보여준다.
+        // 오버레이 권한이 없을 때만 앱 안에서 토스트로 폴백한다.
+        if (BubbleService.canShow(this)) {
+            BubbleService.show(this, msg, false);
+        } else {
+            ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+        }
     }
 }

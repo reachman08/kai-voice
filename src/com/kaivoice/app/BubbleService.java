@@ -36,7 +36,7 @@ import android.widget.TextView;
  *   (펀치홀) 아래에서 검은 알약(pill)이 부드럽게 커지며 아이콘+이퀄라이저+
  *   텍스트를 보여주고, 끝나면 다시 작게 줄어들며 사라진다.
  *   텍스트가 길면 알약이 아래로 늘어난다.
- *   설정에서 끄면 기존 만화 말풍선 (4.6: 아이콘+꼬리, 내 지시는 파란색)으로 돌아간다.
+ *   7.5부터 아래쪽/팝업 옆 말풍선 없이 이 상단 말풍선만 쓴다.
  *
  * SYSTEM_ALERT_WINDOW(다른 앱 위에 표시) 권한이 없으면 아무것도 하지 않는다
  * (앱 내 말풍선으로 폴백). 권한 안내는 MainActivity 설정 카드에서 한다.
@@ -48,7 +48,6 @@ public class BubbleService extends Service {
     private static final String ACTION_HIDE_CIRCLE = "hide_circle";
 
     private WindowManager wm;
-    private LinearLayout bubble;   // 아이콘 + 꼬리 말풍선 (4.6, 기존 방식)
     private LinearLayout island;   // 다이나믹 아일랜드 알약 (4.7)
     private TextView islandText;
     private EqualizerView islandEq;
@@ -73,9 +72,9 @@ public class BubbleService extends Service {
     // 다이나믹 아일랜드 크기 (4.7, 5.0에서 얇게): 작게 시작해 내용만큼 커진다
     private static final int ISLAND_SMALL_W = 96;    // dp, 카메라 아래 작은 알약 (5.1 더 얇게)
     private static final int ISLAND_SMALL_H = 24;    // dp, 얇고 세련되게
-    // 5.6: 상태바(카메라 영역) 아래 여백. 6dp -> 2dp로 줄여 전면 카메라 바로 아래에 붙인다.
-    // 상태바와 겹치지 않는 최소 여백이라 카메라를 가리지 않는다.
-    private static final int ISLAND_TOP_GAP_DP = 2;
+    // 7.5: 상태바(카메라 영역) 아래 2dp였던 위치를 6dp 올려,
+    // 전면 카메라에 더 가깝게 붙인다. 음수 오프셋은 상태바 하단과 살짝 겹친다.
+    private static final int ISLAND_TOP_GAP_DP = -4;
 
     public static boolean canShow(Context ctx) {
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx);
@@ -436,18 +435,9 @@ public class BubbleService extends Service {
 
     // ---------- 말풍선 ----------
 
-    /** 다이나믹 아일랜드 방식 사용 여부 (4.7, 기본 켜짐). 끄면 기존 만화 말풍선 */
-    private boolean islandStyle() {
-        return getSharedPreferences("kaivoice", MODE_PRIVATE)
-                .getBoolean("bubble_island", true);
-    }
-
+    /** 7.5: 아래쪽 말풍선 없이 상단 다이나믹 아일랜드만 표시한다. */
     private void showBubble(String text, boolean mine) {
-        if (islandStyle()) {
-            showIsland(text, mine);
-            return;
-        }
-        showClassicBubble(text, mine);
+        showIsland(text, mine);
     }
 
     // ---------- 다이나믹 아일랜드 말풍선 (4.7) ----------
@@ -504,11 +494,6 @@ public class BubbleService extends Service {
     private void showIsland(String text, boolean mine) {
         ui.post(() -> {
             try {
-                // 기존 만화 말풍선이 떠 있으면 치운다
-                if (bubble != null && wm != null) {
-                    try { wm.removeView(bubble); } catch (Exception ignored) { }
-                    bubble = null;
-                }
                 int screenW = getResources().getDisplayMetrics().widthPixels;
                 int maxW = Math.min(screenW - dp(24), dp(430));
 
@@ -552,9 +537,9 @@ public class BubbleService extends Service {
                     islandLp = overlayParams(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H), true);
                     // 상단 중앙: 삼성 S24 전면 카메라(펀치홀) 바로 아래.
                     // 5.8: fullScreen 좌표계라 y는 화면 물리 최상단 기준이다.
-                    // 상태바 높이 + 2dp = 카메라(상태바 영역 안) 바로 아래.
+                    // 상태바 높이 - 4dp = 카메라에 더 가까운 위치.
                     islandLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                    islandLp.y = statusBarHeight() + dp(ISLAND_TOP_GAP_DP);
+                    islandLp.y = Math.max(0, statusBarHeight() + dp(ISLAND_TOP_GAP_DP));
                     island.setBackground(islandBackground(dp(ISLAND_SMALL_H)));
                     setIslandContentAlpha(0f);
                     windowManager().addView(island, islandLp);
@@ -578,7 +563,7 @@ public class BubbleService extends Service {
                 int targetH = Math.max(dp(ISLAND_SMALL_H), island.getMeasuredHeight());
                 // 5.6: 이미 떠 있던 알약도 매번 카메라 바로 아래 위치로 맞춘다
                 // (회전 등으로 상태바 높이가 바뀌어도 카메라와 가깝게 유지).
-                int targetY = statusBarHeight() + dp(ISLAND_TOP_GAP_DP);
+                int targetY = Math.max(0, statusBarHeight() + dp(ISLAND_TOP_GAP_DP));
                 if (islandLp.width != targetW || islandLp.height != targetH
                         || islandLp.y != targetY) {
                     islandLp.width = targetW;
@@ -649,78 +634,8 @@ public class BubbleService extends Service {
         stopIfIdle();
     }
 
-    // ---------- 기존 만화 말풍선 (4.6) ----------
-
-    private void showClassicBubble(String text, boolean mine) {
-        ui.post(() -> {
-            try {
-                // 매번 새로 만든다 (아이콘/꼬리 방향이 mine에 따라 달라짐)
-                if (bubble != null && wm != null) {
-                    try { wm.removeView(bubble); } catch (Exception ignored) { }
-                    bubble = null;
-                }
-                bubble = new LinearLayout(this);
-                bubble.setOrientation(LinearLayout.HORIZONTAL);
-                bubble.setGravity(Gravity.TOP);
-                bubble.setElevation(dp(6));
-                bubble.setOnClickListener(v -> {
-                    Intent open = new Intent(this, MainActivity.class);
-                    open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                    startActivity(open);
-                    hideBubbleOnly();
-                });
-
-                SpeechBubbleTextView b = new SpeechBubbleTextView(this);
-                b.setText(text);
-                b.setTextSize(14);
-                b.setMaxWidth(dp(262));
-                b.setTextColor(mine ? Color.WHITE : Color.parseColor("#111827"));
-                b.setBubbleStyle(!mine,
-                        mine ? Color.parseColor("#1D4ED8") : Color.WHITE,
-                        mine ? Color.TRANSPARENT : Color.parseColor("#D1D5DB"));
-
-                if (!mine) {
-                    // KaiVoice 아이콘 + 꼬리가 아이콘을 가리키는 말풍선
-                    KaiAvatarView avatar = new KaiAvatarView(this);
-                    avatar.setAnimate(true);   // 대답하는 동안 막대가 움직임
-                    avatar.setElevation(dp(6));
-                    LinearLayout.LayoutParams avLp =
-                            new LinearLayout.LayoutParams(dp(34), dp(30));
-                    avLp.setMargins(0, dp(2), dp(4), 0);
-                    bubble.addView(avatar, avLp);
-                    bubble.addView(b);
-                } else {
-                    bubble.addView(b);
-                }
-
-                WindowManager.LayoutParams lp = overlayParams(
-                        WindowManager.LayoutParams.WRAP_CONTENT,
-                        WindowManager.LayoutParams.WRAP_CONTENT);
-                if (circleBox != null && circleLp != null) {
-                    // 팝업 근처(위쪽)에 말풍선 표시
-                    lp.gravity = Gravity.TOP | Gravity.START;
-                    int screenW = getResources().getDisplayMetrics().widthPixels;
-                    lp.x = Math.max(dp(8), Math.min(circleLp.x - dp(140), screenW - dp(330)));
-                    lp.y = Math.max(dp(40), circleLp.y - dp(120));
-                } else {
-                    lp.gravity = Gravity.TOP | (mine ? Gravity.END : Gravity.START);
-                    lp.x = dp(16);
-                    lp.y = dp(90);
-                }
-                windowManager().addView(bubble, lp);
-                ui.removeCallbacks(hideBubbleRunnable);
-                ui.postDelayed(hideBubbleRunnable, 9000);
-            } catch (Exception ignored) { }
-        });
-    }
-
     private void hideBubbleOnly() {
         ui.post(() -> {
-            try {
-                if (bubble != null && wm != null) wm.removeView(bubble);
-            } catch (Exception ignored) { }
-            bubble = null;
             if (island != null) {
                 // 다이나믹 아일랜드: 작게 줄어든 뒤 사라진다 (4.7)
                 animateIslandTo(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H), 0f, 320, true);
@@ -732,16 +647,13 @@ public class BubbleService extends Service {
     /** 팝업도 말풍선도 없으면 서비스 종료 */
     private void stopIfIdle() {
         ui.postDelayed(() -> {
-            if (circleBox == null && bubble == null && island == null) stopSelf();
+            if (circleBox == null && island == null) stopSelf();
         }, 300);
     }
 
     @Override
     public void onDestroy() {
         ui.removeCallbacks(hideBubbleRunnable);
-        try {
-            if (bubble != null && wm != null) wm.removeView(bubble);
-        } catch (Exception ignored) { }
         if (islandAnimator != null) islandAnimator.cancel();
         try {
             if (island != null && wm != null) wm.removeView(island);
@@ -749,7 +661,6 @@ public class BubbleService extends Service {
         try {
             if (circleBox != null && wm != null) wm.removeView(circleBox);
         } catch (Exception ignored) { }
-        bubble = null;
         island = null;
         islandText = null;
         islandEq = null;

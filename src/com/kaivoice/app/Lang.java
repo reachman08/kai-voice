@@ -680,7 +680,7 @@ public class Lang {
         put("my","popup_off","🔴 နားထောင်ခြင်း ရပ်လိုက်ပါပြီ။ အိုင်ကွန် ပျောက်ပါမယ်။ ပြန်စရန် KaiVoice app ကို ဖွင့်ပါ။");
         put("my","lang_fixed","ရွေးထားသော ဘာသာဖြင့်သာ နားထောင်နေပါတယ် - %s");
         // 진단 기록 + 배터리 최적화 (5.4)
-        put("ko","diag_title","🩺 진단 기록 · 배터리 절전 대응 (5.4)");
+        put("ko","diag_title","🩺 진단 기록");
         put("ko","diag_desc","작동이 안 될 때 어디서 막혔는지 시간순으로 기록해요. 아래 버튼으로 복사해서 Kai에게 보내주시면 기록을 보고 고칠 수 있어요. API 키 전체는 기록되지 않아요.");
         put("ko","diag_copy","📋 진단 기록 복사하기");
         put("ko","diag_share","📤 진단 기록 공유하기");
@@ -702,7 +702,7 @@ public class Lang {
         put("ko","skip_done","⏭ 스킵 버튼을 눌렀어요.");
         put("ko","skip_not_found","❌ 스킵 버튼을 찾지 못했어요. 광고가 끝나면 다시 말씀해 주세요.");
         put("ko","center_video_fail_play","❌ 가운데 영상을 눌렀지만 재생이 시작되지 않았어요. 영상을 손으로 한 번 누르거나 다시 말씀해 주세요.");
-        put("en","diag_title","🩺 Diagnostics · Battery saver (5.4)");
+        put("en","diag_title","🩺 Diagnostics");
         put("en","diag_desc","Records where things get stuck, in time order. Copy it and send it to Kai to get fixes based on the log. Your full API key is never recorded.");
         put("en","diag_copy","📋 Copy diagnostic log");
         put("en","diag_share","📤 Share diagnostic log");
