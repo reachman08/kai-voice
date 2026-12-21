@@ -1,0 +1,136 @@
+package com.kaivoice.app;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+/** Gemini API 호출 (다음 동작 JSON 받기) */
+public class GeminiClient {
+
+    private static final String MODEL = "gemini-3.5-flash-lite";
+    private static final String ENDPOINT =
+            "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
+
+    private static String systemPrompt(String langEnglishName) {
+        return "너는 안드로이드 폰을 세세하게 조작하는 에이전트야. 사용자의 목표와 현재 화면 상세 목록을 보고, "
+            + "다음에 할 동작 하나만 JSON으로 답해. 다른 설명은 쓰지 마.\n"
+            + "사용자 언어는 " + langEnglishName + "야. reason과 최종 답변(done/fail의 reason)은 반드시 "
+            + langEnglishName + " 언어로 써. 단, 결제/삭제/전송처럼 위험한 동작이면 reason 맨 앞에 '위험'이라고 표시해.\n"
+            + "화면 목록 형식: [번호] \"글자\" 종류 상태 bounds=[왼쪽,위,오른쪽,아래] center=(x,y). "
+            + "종류에는 버튼/입력칸/스위치/체크박스/슬라이더/스크롤영역/이미지 등이 있고, "
+            + "스위치·체크박스는 상태:켜짐/꺼짐이 표시돼. 작은 버튼도 번호나 center 좌표로 정확히 누를 수 있어.\n"
+            + "가능한 동작 (하나만):\n"
+            + "{\"action\":\"click\",\"index\":3,\"reason\":\"...\"}  번호 요소 클릭\n"
+            + "{\"action\":\"click_xy\",\"x\":540,\"y\":1200,\"reason\":\"...\"}  좌표 탭 (작은 버튼/목록에 없는 곳)\n"
+            + "{\"action\":\"long_click\",\"index\":3,\"reason\":\"...\"}  길게 누르기\n"
+            + "{\"action\":\"long_click_xy\",\"x\":540,\"y\":1200,\"reason\":\"...\"}\n"
+            + "{\"action\":\"type\",\"text\":\"입력할 글자\",\"reason\":\"...\"}  입력칸에 이어 쓰기\n"
+            + "{\"action\":\"set_text\",\"text\":\"글자\",\"reason\":\"...\"}  입력칸 글자 교체\n"
+            + "{\"action\":\"clear_text\",\"reason\":\"...\"}  입력칸 비우기\n"
+            + "{\"action\":\"scroll_down\",\"index\":5,\"reason\":\"...\"}  index는 스크롤영역 번호(생략 가능)\n"
+            + "{\"action\":\"scroll_up\",\"index\":5,\"reason\":\"...\"}\n"
+            + "{\"action\":\"swipe\",\"direction\":\"left\",\"reason\":\"...\"}  left/right/up/down\n"
+            + "{\"action\":\"swipe_xy\",\"x1\":900,\"y1\":1000,\"x2\":200,\"y2\":1000,\"reason\":\"...\"}\n"
+            + "{\"action\":\"back\",\"reason\":\"...\"} / {\"action\":\"home\",\"reason\":\"...\"} / "
+            + "{\"action\":\"recents\",\"reason\":\"...\"}  최근 앱\n"
+            + "{\"action\":\"notifications\",\"reason\":\"...\"}  알림창 열기 / "
+            + "{\"action\":\"quick_settings\",\"reason\":\"...\"}  빠른 설정(와이파이·밝기 등)\n"
+            + "{\"action\":\"open_app\",\"app\":\"YouTube\",\"reason\":\"...\"}  앱 이름으로 열기\n"
+            + "{\"action\":\"open_settings\",\"screen\":\"wifi\",\"reason\":\"...\"}  설정 화면 바로 열기. "
+            + "screen 값: wifi, bluetooth, sound(볼륨), display(밝기), battery, apps, language, date, "
+            + "location, security, accessibility, network, main\n"
+            + "{\"action\":\"media_play\",\"reason\":\"...\"} / media_pause / media_next / media_prev  유튜브·음악 재생 제어\n"
+            + "{\"action\":\"wait\",\"seconds\":2,\"reason\":\"...\"}\n"
+            + "{\"action\":\"done\",\"reason\":\"목표 달성 설명\"}\n"
+            + "{\"action\":\"fail\",\"reason\":\"못 하는 이유\"}\n"
+            + "규칙: 한 번에 동작 하나만. 앱을 열 때는 open_app, 시스템 설정은 open_settings를 먼저 써. "
+            + "스위치/체크박스는 원하는 상태와 다를 때만 클릭해. 검색은 입력칸을 클릭한 뒤 type을 써. "
+            + "결제/삭제/전송 버튼은 정말 필요할 때만 누르고 reason 맨 앞에 '위험'이라고 표시해. "
+            + "목표가 달성됐으면 done.";
+    }
+
+    public static JSONObject nextAction(String apiKey, String goal, String history, String screen, String langEnglishName)
+            throws Exception {
+        String prompt = "목표: " + goal + "\n지금까지 한 동작: " + history
+                + "\n현재 화면:\n" + screen + "\n다음 동작을 JSON 하나로 답해.";
+
+        JSONObject body = new JSONObject();
+        body.put("systemInstruction", new JSONObject()
+                .put("parts", new JSONArray().put(new JSONObject().put("text", systemPrompt(langEnglishName)))));
+        body.put("contents", new JSONArray().put(new JSONObject()
+                .put("parts", new JSONArray().put(new JSONObject().put("text", prompt)))));
+        body.put("generationConfig", new JSONObject()
+                .put("responseMimeType", "application/json")
+                .put("maxOutputTokens", 600));
+
+        HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(60000);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("x-goog-api-key", apiKey);
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+
+        int code = conn.getResponseCode();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(
+                code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
+                StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) sb.append(line);
+        reader.close();
+
+        if (code < 200 || code >= 300) {
+            throw new Exception(friendlyError(code, sb.toString()));
+        }
+
+        JSONObject out = new JSONObject(sb.toString());
+        JSONArray parts = out.getJSONArray("candidates").getJSONObject(0)
+                .getJSONObject("content").getJSONArray("parts");
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) {
+            text.append(parts.getJSONObject(i).optString("text"));
+        }
+        return parseAction(text.toString());
+    }
+
+    /** AI 답에 설명이 섞여도 JSON 부분만 뽑아낸다 */
+    static JSONObject parseAction(String text) {
+        int start = text.indexOf('{');
+        int end = text.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            try {
+                return new JSONObject(text.substring(start, end + 1));
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            return new JSONObject().put("action", "wait").put("seconds", 1)
+                    .put("reason", "답을 다시 확인 중");
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    private static String friendlyError(int code, String detail) {
+        if (code == 400 || code == 403) {
+            return "API 키가 맞지 않는 것 같아요. 설정에서 키를 다시 확인해 주세요. (오류 " + code + ")";
+        }
+        if (code == 429) {
+            return "무료 사용 한도를 잠시 넘었어요. 1분쯤 기다렸다 다시 해주세요.";
+        }
+        if (code >= 500) {
+            return "AI 서버가 잠시 바빠요. 조금 뒤 다시 해주세요. (오류 " + code + ")";
+        }
+        return "AI 호출에 실패했어요. 인터넷 연결을 확인해 주세요. (오류 " + code + ")";
+    }
+}
