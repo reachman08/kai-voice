@@ -346,6 +346,34 @@ public class Lang {
         put("en","voice_match","✅ Voice confirmed. Now please give your command.");
         put("en","quiet_stopped","🔇 It was quiet, so I stopped listening. Tap the circle or the start button to give a command again.");
         put("en","popup_stopped","⏹ Stopped listening. Open the KaiVoice app to use it again.");
+
+        // 음성 인식 정확도 (4.8)
+        put("ko","asr_title","🎯 음성 인식 정확도 (4.8)");
+        put("ko","asr_desc","말이 끊기지 않게 조금 더 기다리고, 인식 후보를 여러 개 받아 가장 좋은 것을 골라요. 듣는 동안 들리는 말이 화면에 바로 보여요.");
+        put("ko","asr_correct","AI로 인식 후보 교정하기");
+        put("ko","asr_correct_desc","기본은 켜져 있어요. 인식 후보 여러 개를 AI가 문맥으로 보고 가장 그럴듯한 명령으로 바로잡아요. 앱 이름을 잘못 들었을 때 도움이 돼요. 끄면 가장 좋은 후보를 바로 실행해요.");
+        put("ko","asr_correcting","✏️ 들은 말을 확인하고 있어요…");
+        put("ko","asr_corrected","✏️ 이렇게 이해했어요: %s");
+        put("ko","asr_candidates","인식 후보: %s");
+        put("ko","mic_hint","🎙 마이크 음량: 폰을 입 가까이 대고 말씀하세요.");
+        put("ko","mic_level","🎙 마이크 음량 %s");
+        put("ko","mic_low","🎙 목소리가 작게 들려요. 폰을 입 가까이 대고 조금 더 크게 말씀하세요.");
+        put("ko","partial_heard","👂 듣는 중: %s");
+        put("ko","lang_mismatch","⚠️ 인식 언어가 폰 언어와 달라요. 지금은 %s로 듣고, 폰 언어는 %s예요. 말씀하시는 언어와 다르면 인식이 떨어져요.");
+        put("ko","recog_lang_info","지금 음성 인식 언어: %s · 폰 언어: %s");
+        put("en","asr_title","🎯 Speech recognition accuracy (4.8)");
+        put("en","asr_desc","It waits a little longer so speech is not cut off, takes several recognition candidates, and picks the best one. Words appear on screen while you speak.");
+        put("en","asr_correct","Correct candidates with AI");
+        put("en","asr_correct_desc","On by default. AI looks at several recognition candidates in context and fixes the most likely command, which helps when an app name is misheard. Turn it off to run the best candidate right away.");
+        put("en","asr_correcting","✏️ Checking what I heard…");
+        put("en","asr_corrected","✏️ I understood: %s");
+        put("en","asr_candidates","Recognition candidates: %s");
+        put("en","mic_hint","🎙 Microphone level: hold the phone close to your mouth.");
+        put("en","mic_level","🎙 Microphone level %s");
+        put("en","mic_low","🎙 Your voice sounds quiet. Hold the phone closer to your mouth and speak a little louder.");
+        put("en","partial_heard","👂 Hearing: %s");
+        put("en","lang_mismatch","⚠️ The recognition language differs from the phone language. Listening in %s; phone language is %s. Recognition drops if this is not the language you speak.");
+        put("en","recog_lang_info","Speech recognition language: %s · Phone language: %s");
     }
 
     /** UI 문구: 선택 언어 -> 영어 폴백 */
