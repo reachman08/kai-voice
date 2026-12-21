@@ -1,0 +1,1336 @@
+package com.kaivoice.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
+import android.media.ToneGenerator;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * KaiVoice 메인 화면 (음성 전용 기본 흐름).
+ * 앱을 열면 자동으로 듣기 시작 -> 명령 실행 -> 다시 자동으로 듣기.
+ * "종료/그만/stop" 등으로 멈추고, 위험 동작 확인도 음성(예/아니오)으로 한다.
+ * 버튼과 글자 입력은 보조 수단이다.
+ */
+public class MainActivity extends Activity {
+
+    private static final int NAVY = Color.parseColor("#1B2A6B");
+    private static final int BLUE = Color.parseColor("#2563EB");
+    private static final int BG = Color.parseColor("#F4F6FB");
+    private static final int CARD = Color.WHITE;
+    private static final int TEXT = Color.parseColor("#111827");
+    private static final int SUB = Color.parseColor("#6B7280");
+    private static final int GREEN = Color.parseColor("#059669");
+    private static final int RED = Color.parseColor("#DC2626");
+    private static final int MAX_STEPS = 20;
+    private static final String[] RISKY = {"결제", "구매", "삭제", "전송", "보내기", "송금", "위험",
+            "pay", "delete", "send", "buy", "purchase", "remove"};
+
+    private SharedPreferences prefs;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean stopRequested = new AtomicBoolean(false);
+    private final AtomicBoolean voiceMode = new AtomicBoolean(false);   // 자동 청취 켜짐
+    private final AtomicBoolean listening = new AtomicBoolean(false);
+    private volatile CountDownLatch confirmLatch;
+    private volatile Boolean confirmAnswer;
+    private volatile AlertDialog confirmDialog;
+    // 소리 구분 보호 (3.0)
+    private final AtomicBoolean mediaPaused = new AtomicBoolean(false);
+    private final AtomicBoolean ttsSpeaking = new AtomicBoolean(false);
+    private final AtomicBoolean voiceGatePassed = new AtomicBoolean(false);
+    private final AtomicBoolean gateRecording = new AtomicBoolean(false);
+    private final AtomicBoolean gateStop = new AtomicBoolean(false);
+    private volatile long lastOwnSoundAt = 0;
+    private AudioManager audioManager;
+    private TextView voiceStatusView;
+    private Switch voiceSwitch;
+    private final Runnable mediaPoll = new Runnable() {
+        @Override public void run() {
+            checkMediaGuard();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private boolean guardMedia() { return prefs.getBoolean("guard_media", true); }
+    private boolean guardNoise() { return prefs.getBoolean("guard_noise", true); }
+    private boolean guardConfirm() { return prefs.getBoolean("guard_confirm", true); }
+    private boolean guardVoice() { return prefs.getBoolean("guard_voice", false); }
+    private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
+    private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
+    private TextView updateStatusView;
+    private EditText repoInput;
+    private float enrolledPitch() { return prefs.getFloat("voice_pitch", -1f); }
+
+    private TextView statusView, logView, historyView, a11yStatusView, bigMicView, langView, overlayStatusView;
+    private LinearLayout chatLayout;
+    private Button micButton, stopButton;
+    private EditText keyInput, commandInput;
+
+    private SpeechRecognizer recognizer;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private ToneGenerator tone;
+
+    private String langTag() { return prefs.getString("language", "auto"); }
+    private String t(String key) { return Lang.s(langTag(), key); }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("kaivoice", MODE_PRIVATE);
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 60);
+        ui.postDelayed(mediaPoll, 1000);
+        buildUi();
+        initTts();
+        if (screenOffListen()) KeepAliveService.start(this);
+        checkForUpdate(false);   // GitHub 자동 업데이트 확인 (저장소 입력 시)
+        if (!prefs.getBoolean("onboarded", false)) showOnboarding();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshA11yStatus();
+        // 앱을 열면 자동으로 듣기 시작 (음성 전용)
+        if (!running.get() && confirmLatch == null) startVoiceMode();
+    }
+
+    @Override
+    protected void onPause() {
+        // 다른 앱을 조작하러 나가면 청취는 멈춘다 (실행 중 명령은 계속)
+        if (screenOffListen() && voiceMode.get()) {
+            // 화면 꺼짐 모드: 포그라운드 서비스와 함께 청취 유지 시도
+            KeepAliveService.start(this);
+        } else {
+            gateStop.set(true);
+            if (!running.get()) stopListeningOnly();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacks(mediaPoll);
+        gateStop.set(true);
+        voiceMode.set(false);
+        if (recognizer != null) recognizer.destroy();
+        if (tts != null) tts.shutdown();
+        if (tone != null) tone.release();
+        super.onDestroy();
+    }
+
+    // ---------- UI ----------
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(CARD, 16));
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(16), dp(8), dp(16), dp(8));
+        c.setLayoutParams(lp);
+        c.setElevation(dp(2));
+        return c;
+    }
+
+    private TextView label(String text, int size, int color, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(size);
+        tv.setTextColor(color);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private Button primaryButton(String text, int color) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(17);
+        b.setTextColor(Color.WHITE);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(rounded(color, 14));
+        b.setAllCaps(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
+        lp.setMargins(0, dp(8), 0, dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(root);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, new int[]{NAVY, BLUE}));
+        header.setPadding(dp(24), dp(36), dp(24), dp(28));
+        header.addView(label("🎙 KaiVoice", 30, Color.WHITE, true));
+        TextView subtitle = label(t("subtitle"), 15, Color.parseColor("#C7D2FE"), false);
+        subtitle.setPadding(0, dp(6), 0, 0);
+        header.addView(subtitle);
+        root.addView(header);
+
+        // 큰 듣기 표시
+        LinearLayout statusCard = card();
+        bigMicView = label("🎤", 54, BLUE, true);
+        bigMicView.setGravity(Gravity.CENTER);
+        statusCard.addView(bigMicView);
+        statusCard.addView(label(t("status"), 13, SUB, true));
+        statusView = label(t("ready"), 19, TEXT, true);
+        statusView.setPadding(0, dp(6), 0, 0);
+        statusCard.addView(statusView);
+        root.addView(statusCard);
+
+        // 대화 말풍선 카드 (내 지시=오른쪽 파란색, AI 대답=왼쪽 흰색)
+        LinearLayout chatCard = card();
+        chatCard.addView(label("💬 " + t("chat"), 13, SUB, true));
+        chatLayout = new LinearLayout(this);
+        chatLayout.setOrientation(LinearLayout.VERTICAL);
+        chatLayout.setPadding(0, dp(8), 0, 0);
+        chatCard.addView(chatLayout);
+        root.addView(chatCard);
+
+        // 음성 카드 (버튼은 보조: 듣기 시작/멈추기)
+        LinearLayout voiceCard = card();
+        voiceCard.addView(label(t("voice_cmd"), 13, SUB, true));
+        micButton = primaryButton(t("stop_btn"), RED);
+        micButton.setOnClickListener(v -> {
+            if (voiceMode.get()) stopVoiceMode();
+            else startVoiceMode();
+        });
+        voiceCard.addView(micButton);
+        stopButton = primaryButton("⏹", RED);
+        stopButton.setVisibility(View.GONE);
+        stopButton.setOnClickListener(v -> {
+            stopRequested.set(true);
+            setStatus(t("stopped"));
+        });
+        voiceCard.addView(stopButton);
+        TextView hint = label(t("hint"), 13, SUB, false);
+        hint.setPadding(0, dp(8), 0, 0);
+        voiceCard.addView(hint);
+        root.addView(voiceCard);
+
+        // 글자 명령 (보조)
+        LinearLayout textCard = card();
+        textCard.addView(label(t("text_cmd"), 13, SUB, true));
+        commandInput = new EditText(this);
+        commandInput.setHint("…");
+        commandInput.setTextSize(16);
+        commandInput.setBackground(rounded(Color.parseColor("#EEF2FF"), 12));
+        commandInput.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ilp.setMargins(0, dp(8), 0, 0);
+        commandInput.setLayoutParams(ilp);
+        textCard.addView(commandInput);
+        Button runText = primaryButton(t("run"), NAVY);
+        runText.setOnClickListener(v -> {
+            String cmd = commandInput.getText().toString().trim();
+            if (!cmd.isEmpty()) runCommand(cmd);
+        });
+        textCard.addView(runText);
+        root.addView(textCard);
+
+        LinearLayout logCard = card();
+        logCard.addView(label(t("log"), 13, SUB, true));
+        logView = label("—", 14, TEXT, false);
+        logView.setPadding(0, dp(8), 0, 0);
+        logCard.addView(logView);
+        root.addView(logCard);
+
+        LinearLayout histCard = card();
+        histCard.addView(label(t("history"), 13, SUB, true));
+        historyView = label(prefs.getString("history", "—"), 14, SUB, false);
+        historyView.setPadding(0, dp(8), 0, 0);
+        histCard.addView(historyView);
+        root.addView(histCard);
+
+        // 설정 카드: 언어 + 접근성 + API 키
+        LinearLayout setCard = card();
+        setCard.addView(label(t("settings"), 13, SUB, true));
+
+        TextView langLabel = label(t("language"), 14, TEXT, true);
+        langLabel.setPadding(0, dp(10), 0, 0);
+        setCard.addView(langLabel);
+        langView = label("", 16, BLUE, true);
+        langView.setPadding(0, dp(4), 0, 0);
+        setCard.addView(langView);
+        Button langBtn = primaryButton("🌐  " + t("language"), BLUE);
+        langBtn.setOnClickListener(v -> showLanguagePicker());
+        setCard.addView(langBtn);
+        refreshLangView();
+
+        overlayStatusView = label("", 15, TEXT, true);
+        overlayStatusView.setPadding(0, dp(14), 0, 0);
+        setCard.addView(overlayStatusView);
+        Button overlayBtn = primaryButton(t("overlay_btn"), BLUE);
+        overlayBtn.setOnClickListener(v -> {
+            if (!BubbleService.canShow(this)) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + getPackageName())));
+                } catch (Exception e) {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+                }
+            } else {
+                toast(t("overlay_on"));
+            }
+        });
+        setCard.addView(overlayBtn);
+
+        a11yStatusView = label("", 15, TEXT, true);
+        a11yStatusView.setPadding(0, dp(14), 0, 0);
+        setCard.addView(a11yStatusView);
+        Button a11yBtn = primaryButton(t("a11y_btn"), GREEN);
+        a11yBtn.setOnClickListener(v ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        setCard.addView(a11yBtn);
+
+        TextView keyLabel = label(t("api_key"), 14, TEXT, true);
+        keyLabel.setPadding(0, dp(14), 0, 0);
+        setCard.addView(keyLabel);
+        keyInput = new EditText(this);
+        keyInput.setHint("AIza…");
+        keyInput.setTextSize(14);
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyInput.setText(prefs.getString("api_key", ""));
+        keyInput.setBackground(rounded(Color.parseColor("#EEF2FF"), 12));
+        keyInput.setPadding(dp(14), dp(14), dp(14), dp(14));
+        keyInput.setLayoutParams(ilp);
+        setCard.addView(keyInput);
+        Button saveKey = primaryButton(t("save_key"), NAVY);
+        saveKey.setOnClickListener(v -> {
+            prefs.edit().putString("api_key", keyInput.getText().toString().trim()).apply();
+            toast(t("saved"));
+            setStatus(t("ready"));
+        });
+        setCard.addView(saveKey);
+        TextView keyHint = label(t("key_hint"), 12, SUB, false);
+        keyHint.setPadding(0, dp(8), 0, dp(4));
+        setCard.addView(keyHint);
+        root.addView(setCard);
+
+        // 소리 구분 보호 카드 (3.0): 영상·주변 소리 오인 방지
+        LinearLayout guardCard = card();
+        guardCard.addView(label(t("guard_title"), 15, TEXT, true));
+        addGuardSwitch(guardCard, "guard_media", "guard_media_desc", "guard_media", true, null);
+        addGuardSwitch(guardCard, "guard_noise", "guard_noise_desc", "guard_noise", true, null);
+        addGuardSwitch(guardCard, "guard_confirm", "guard_confirm_desc", "guard_confirm", true, null);
+        voiceSwitch = addGuardSwitch(guardCard, "guard_voice", "guard_voice_desc", "guard_voice", false,
+                () -> {
+                    if (guardVoice() && enrolledPitch() <= 0) {
+                        prefs.edit().putBoolean("guard_voice", false).apply();
+                        if (voiceSwitch != null) voiceSwitch.setChecked(false);
+                        toast(t("voice_not_enrolled"));
+                    }
+                });
+        voiceStatusView = label("", 15, TEXT, true);
+        voiceStatusView.setPadding(0, dp(12), 0, 0);
+        guardCard.addView(voiceStatusView);
+        Button enrollBtn = primaryButton(t("voice_enroll"), BLUE);
+        enrollBtn.setOnClickListener(v -> enrollVoice());
+        guardCard.addView(enrollBtn);
+        Button deleteVoiceBtn = primaryButton(t("voice_delete"), SUB);
+        deleteVoiceBtn.setOnClickListener(v -> {
+            prefs.edit().remove("voice_pitch").putBoolean("guard_voice", false).apply();
+            if (voiceSwitch != null) voiceSwitch.setChecked(false);
+            refreshVoiceStatus();
+            toast(t("saved"));
+        });
+        guardCard.addView(deleteVoiceBtn);
+        refreshVoiceStatus();
+        root.addView(guardCard);
+
+        // 4.0 카드: GitHub 자동 업데이트 + 화면 꺼짐 청취 + 미디어 제어
+        LinearLayout v4Card = card();
+        v4Card.addView(label("🔄 GitHub 자동 업데이트 · 🌙 화면 꺼짐 · 🎵 미디어 제어 (4.1)", 15, TEXT, true));
+        TextView repoLabel = label("GitHub 저장소 (owner/repo) — 기본값: reachman08/kai-voice", 14, TEXT, true);
+        repoLabel.setPadding(0, dp(12), 0, 0);
+        v4Card.addView(repoLabel);
+        repoInput = new EditText(this);
+        repoInput.setHint("owner/repo");
+        repoInput.setTextSize(15);
+        repoInput.setText(prefs.getString("github_repo", "reachman08/kai-voice"));
+        repoInput.setBackground(rounded(Color.parseColor("#EEF2FF"), 12));
+        repoInput.setPadding(dp(14), dp(14), dp(14), dp(14));
+        repoInput.setLayoutParams(ilp);
+        v4Card.addView(repoInput);
+        Button saveRepo = primaryButton("저장소 저장하기", NAVY);
+        saveRepo.setOnClickListener(v -> {
+            prefs.edit().putString("github_repo", repoInput.getText().toString().trim()).apply();
+            toast(t("saved"));
+            checkForUpdate(true);
+        });
+        v4Card.addView(saveRepo);
+        Button checkUpdate = primaryButton("🔄 업데이트 확인하기", BLUE);
+        checkUpdate.setOnClickListener(v -> {
+            prefs.edit().putString("github_repo", repoInput.getText().toString().trim()).apply();
+            checkForUpdate(true);
+        });
+        v4Card.addView(checkUpdate);
+        updateStatusView = label("현재 버전 " + Updater.currentVersion(this)
+                + ". 앱을 열 때마다 GitHub에서 새 버전을 확인해요.", 14, SUB, false);
+        updateStatusView.setPadding(0, dp(8), 0, 0);
+        v4Card.addView(updateStatusView);
+
+        Switch screenOffSwitch = new Switch(this);
+        screenOffSwitch.setText("🌙 화면이 꺼져도 음성으로 지시하기");
+        screenOffSwitch.setTextSize(16); screenOffSwitch.setTextColor(TEXT);
+        screenOffSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        screenOffSwitch.setChecked(screenOffListen());
+        screenOffSwitch.setPadding(0, dp(16), 0, 0);
+        screenOffSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("screen_off_listen", checked).apply();
+            if (checked) {
+                if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(
+                        new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
+                KeepAliveService.start(this);
+                if (!voiceMode.get()) startVoiceMode();
+                toast("화면 꺼짐 청취를 켰어요. 배터리를 더 쓸 수 있어요.");
+                addBubble("🌙 화면이 꺼져도 듣기를 유지해요. 배터리를 더 쓸 수 있어요.", false);
+            } else {
+                KeepAliveService.stop(this);
+                toast("화면 꺼짐 청취를 껐어요.");
+            }
+        });
+        v4Card.addView(screenOffSwitch);
+        TextView screenOffDesc = label("켜면 알림이 떠 있고, 화면을 꺼도 듣기를 유지하려고 해요. "
+                + "배터리를 더 쓰니 필요할 때만 켜세요. 폰 기종·안드로이드 정책에 따라 "
+                + "화면이 꺼지면 음성 인식이 멈출 수도 있어요.", 13, SUB, false);
+        screenOffDesc.setPadding(0, dp(4), 0, 0);
+        v4Card.addView(screenOffDesc);
+
+        Switch mediaSwitch = new Switch(this);
+        mediaSwitch.setText("🎵 영상·음악 재생 중에도 미디어 명령 듣기");
+        mediaSwitch.setTextSize(16); mediaSwitch.setTextColor(TEXT);
+        mediaSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        mediaSwitch.setChecked(mediaListen());
+        mediaSwitch.setPadding(0, dp(16), 0, 0);
+        mediaSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("media_listen", checked).apply();
+            if (checked && mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
+        });
+        v4Card.addView(mediaSwitch);
+        TextView mediaDesc = label("유튜브 PiP(작은 화면)나 음악이 재생 중일 때 "
+                + "\"음악 멈춰\", \"다음 곡\", \"유튜브 재생해\" 같은 미디어 명령만 받아요. "
+                + "그 외 말은 영상 소리로 보고 무시해요.", 13, SUB, false);
+        mediaDesc.setPadding(0, dp(4), 0, 0);
+        v4Card.addView(mediaDesc);
+        root.addView(v4Card);
+
+        TextView footer = label(t("footer"), 12, SUB, false);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(24), dp(16), dp(24), dp(32));
+        root.addView(footer);
+
+        setContentView(scroll);
+    }
+
+    private void refreshLangView() {
+        String tag = langTag();
+        langView.setText("🌐 " + Lang.nativeNameFor(tag)
+                + ("auto".equals(tag) ? " (" + Lang.effectiveTag(tag) + ")" : " (" + tag + ")"));
+    }
+
+    /** 보호 기능 스위치 한 줄 (제목 + 쉬운 설명) */
+    private Switch addGuardSwitch(LinearLayout card, String titleKey, String descKey,
+                                  String prefKey, boolean def, Runnable onChange) {
+        Switch sw = new Switch(this);
+        sw.setText(t(titleKey));
+        sw.setTextSize(16);
+        sw.setTextColor(TEXT);
+        sw.setTypeface(Typeface.DEFAULT_BOLD);
+        sw.setChecked(prefs.getBoolean(prefKey, def));
+        sw.setPadding(0, dp(14), 0, 0);
+        sw.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean(prefKey, checked).apply();
+            if ("guard_media".equals(prefKey) && !checked && mediaPaused.get()) {
+                mediaPaused.set(false);
+                restartListening(300);
+            }
+            if (onChange != null) onChange.run();
+        });
+        card.addView(sw);
+        TextView desc = label(t(descKey), 13, SUB, false);
+        desc.setPadding(0, dp(4), 0, 0);
+        card.addView(desc);
+        return sw;
+    }
+
+    private void refreshVoiceStatus() {
+        if (voiceStatusView == null) return;
+        boolean enrolled = enrolledPitch() > 0;
+        voiceStatusView.setText(enrolled ? t("voice_enrolled") : t("voice_not_enrolled"));
+        voiceStatusView.setTextColor(enrolled ? GREEN : SUB);
+    }
+
+    /** 내 목소리 등록: 3초 녹음해 음높이 저장 */
+    private void enrollVoice() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(t("voice_enroll"))
+                .setMessage(t("voice_enroll_msg"))
+                .setPositiveButton("OK", (d, w) -> {
+                    boolean wasVoice = voiceMode.get();
+                    voiceMode.set(false);
+                    stopListeningOnly();
+                    setStatus(t("voice_gate"));
+                    beep(true);
+                    gateStop.set(false);
+                    new Thread(() -> {
+                        float pitch = VoicePrint.recordPitch(3, gateStop);
+                        ui.post(() -> {
+                            if (pitch > 0) {
+                                prefs.edit().putFloat("voice_pitch", pitch).apply();
+                                refreshVoiceStatus();
+                                toast(t("voice_enroll_done"));
+                                addBubble(t("voice_enroll_done"), false);
+                                speak(t("voice_enroll_done"));
+                            } else {
+                                toast(t("voice_enroll_fail"));
+                                addBubble(t("voice_enroll_fail"), false);
+                                speak(t("voice_enroll_fail"));
+                            }
+                            if (wasVoice) ui.postDelayed(this::startVoiceMode, 1500);
+                        });
+                    }).start();
+                })
+                .setNegativeButton(t("no"), null)
+                .show();
+    }
+
+    private void showLanguagePicker() {
+        String[] names = new String[Lang.ENTRIES.length];
+        int checked = 0;
+        for (int i = 0; i < Lang.ENTRIES.length; i++) {
+            names[i] = Lang.ENTRIES[i].nativeName
+                    + ("auto".equals(Lang.ENTRIES[i].tag) ? "" : "  ·  " + Lang.ENTRIES[i].englishName);
+            if (Lang.ENTRIES[i].tag.equals(langTag())) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("🌐 " + t("language"))
+                .setSingleChoiceItems(names, checked, (d, which) -> {
+                    prefs.edit().putString("language", Lang.ENTRIES[which].tag).apply();
+                    d.dismiss();
+                    applyLanguage();
+                })
+                .setNegativeButton(t("no"), null)
+                .show();
+    }
+
+    /** 언어 변경 즉시 적용: UI 다시 그리기 + TTS 언어 + 청취 재시작 */
+    private void applyLanguage() {
+        buildUi();
+        refreshA11yStatus();
+        if (ttsReady) tts.setLanguage(Lang.localeFor(langTag()));
+        toast(t("lang_saved"));
+        setStatus(t("ready"));
+        speak(t("ready"));
+        if (voiceMode.get()) restartListening(400);
+    }
+
+    private void refreshA11yStatus() {
+        if (overlayStatusView != null) {
+            boolean ov = BubbleService.canShow(this);
+            overlayStatusView.setText(ov ? t("overlay_on") : t("overlay_off"));
+            overlayStatusView.setTextColor(ov ? GREEN : SUB);
+        }
+        if (a11yStatusView == null) return;
+        boolean on = PilotAccessibilityService.instance != null;
+        a11yStatusView.setText(on ? t("a11y_on") : t("a11y_off"));
+        a11yStatusView.setTextColor(on ? GREEN : RED);
+    }
+
+    private void showOnboarding() {
+        new AlertDialog.Builder(this)
+                .setTitle("KaiVoice 👋")
+                .setMessage(t("subtitle") + "\n\n1️⃣ " + t("api_key") + "\n2️⃣ " + t("a11y_btn")
+                        + "\n3️⃣ 🌐 " + t("language") + "\n\n" + t("hint"))
+                .setPositiveButton("OK", (d, w) ->
+                        prefs.edit().putBoolean("onboarded", true).apply())
+                .setCancelable(false)
+                .show();
+    }
+
+    // ---------- 음성 전용: 자동 청취 루프 ----------
+
+    private void initTts() {
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                tts.setLanguage(Lang.localeFor(langTag()));
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) {
+                        ttsSpeaking.set(true);
+                        stopListeningOnly();   // 자기 목소리를 명령으로 듣지 않게
+                    }
+                    @Override public void onDone(String id) { ttsFinished(); }
+                    @Override public void onError(String id) { ttsFinished(); }
+                    @Override public void onError(String id, int code) { ttsFinished(); }
+                });
+                ttsReady = true;
+            }
+        });
+    }
+
+    private void ttsFinished() {
+        ttsSpeaking.set(false);
+        lastOwnSoundAt = System.currentTimeMillis();
+        // 에코가 사라질 시간을 준 뒤 다시 듣기
+        ui.postDelayed(this::maybeResumeListening, 400);
+    }
+
+    private void maybeResumeListening() {
+        if (ttsSpeaking.get() || listening.get() || gateRecording.get()) return;
+        if (confirmLatch != null) {
+            listenOnce();
+        } else if (voiceMode.get() && !running.get()) {
+            restartListening(200);
+        }
+    }
+
+    private void speak(String text) {
+        if (ttsReady && text != null && !text.isEmpty()) {
+            stopListeningOnly();
+            ttsSpeaking.set(true);
+            lastOwnSoundAt = System.currentTimeMillis();
+            int r = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kaivoice");
+            if (r == TextToSpeech.ERROR) ttsSpeaking.set(false);
+        }
+    }
+
+    private void beep(boolean start) {
+        lastOwnSoundAt = System.currentTimeMillis();
+        try {
+            tone.startTone(start ? ToneGenerator.TONE_PROP_BEEP : ToneGenerator.TONE_PROP_ACK, 150);
+        } catch (Exception ignored) { }
+    }
+
+    private void startVoiceMode() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setStatus(t("not_heard"));
+            return;
+        }
+        voiceMode.set(true);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        ui.post(() -> micButton.setText(t("stop_btn")));
+        restartListening(300);
+    }
+
+    private void stopVoiceMode() {
+        voiceMode.set(false);
+        mediaPaused.set(false);
+        voiceGatePassed.set(false);
+        gateStop.set(true);
+        stopListeningOnly();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        ui.post(() -> {
+            micButton.setText(t("start_btn"));
+            bigMicView.setText("🎤");
+            bigMicView.setTextColor(SUB);
+        });
+        setStatus(t("stopped"));
+        beep(false);
+    }
+
+    private void stopListeningOnly() {
+        listening.set(false);
+        ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
+    }
+
+    /** 다른 앱(유튜브 등)에서 영상·음악 소리가 나는 중인지. 내 TTS/삐 소리는 제외 */
+    private boolean otherMediaPlaying() {
+        if (audioManager == null) return false;
+        // 내 TTS/삐 소리가 나는 동안은 그 소리를 영상 소리로 세지 않음
+        boolean ownSound = ttsSpeaking.get()
+                || System.currentTimeMillis() - lastOwnSoundAt < 1500;
+        if (ownSound) return false;
+        try {
+            for (AudioPlaybackConfiguration c : audioManager.getActivePlaybackConfigurations()) {
+                int usage = c.getAudioAttributes().getUsage();
+                if (usage == AudioAttributes.USAGE_MEDIA
+                        || usage == AudioAttributes.USAGE_GAME
+                        || usage == AudioAttributes.USAGE_UNKNOWN) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return audioManager.isMusicActive();
+        }
+    }
+
+    /** 영상 소리가 나면 듣기 일시정지, 끝나면 자동 재개 */
+    private void checkMediaGuard() {
+        if (!voiceMode.get() || running.get() || confirmLatch != null) return;
+        if (!guardMedia() || mediaListen()) {
+            // 미디어 명령 듣기가 켜져 있으면 재생 중에도 듣되, 미디어 명령만 실행한다
+            if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
+            return;
+        }
+        boolean playing = otherMediaPlaying();
+        if (playing && !mediaPaused.get()) {
+            mediaPaused.set(true);
+            stopListeningOnly();
+            ui.post(() -> {
+                bigMicView.setText("🔇");
+                bigMicView.setTextColor(SUB);
+            });
+            setStatus(t("media_paused"));
+            addBubble(t("media_paused"), false);
+            appendLog("🔇 " + t("media_paused"));
+        } else if (playing && listening.get()) {
+            stopListeningOnly();
+        } else if (!playing && mediaPaused.get()) {
+            mediaPaused.set(false);
+            setStatus(t("media_resumed"));
+            addBubble(t("media_resumed"), false);
+            restartListening(300);
+        }
+    }
+
+    private void restartListening(long delayMs) {
+        if (!voiceMode.get() || running.get() || mediaPaused.get() || ttsSpeaking.get()) return;
+        ui.postDelayed(() -> {
+            if (voiceMode.get() && !running.get() && !listening.get()) listenOnce();
+        }, delayMs);
+    }
+
+    private void listenOnce() {
+        if (ttsSpeaking.get()) {           // 자기 목소리 에코 방지
+            ui.postDelayed(this::maybeResumeListening, 500);
+            return;
+        }
+        if (confirmLatch == null && guardMedia() && !mediaListen() && otherMediaPlaying()) {
+            mediaPaused.set(true);          // 영상 소리 중에는 듣지 않음
+            checkMediaGuard();
+            return;
+        }
+        if (confirmLatch == null && guardVoice() && enrolledPitch() > 0
+                && !voiceGatePassed.get()) {
+            doVoiceGate();                  // 내 목소리 확인 관문
+            return;
+        }
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle p) { showListening(); }
+                @Override public void onBeginningOfSpeech() { }
+                @Override public void onRmsChanged(float v) { }
+                @Override public void onBufferReceived(byte[] b) { }
+                @Override public void onEndOfSpeech() { listening.set(false); }
+                @Override public void onError(int error) {
+                    listening.set(false);
+                    if (!voiceMode.get() || running.get()) return;
+                    // 무음/일시 오류면 조용히 다시 듣기
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        setStatus(t("not_heard"));
+                        return;
+                    }
+                    restartListening(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200 : 600);
+                }
+                @Override public void onResults(Bundle results) {
+                    listening.set(false);
+                    ArrayList<String> texts = results.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (texts == null || texts.isEmpty()) {
+                        restartListening(400);
+                        return;
+                    }
+                    float[] scores = results.getFloatArray(
+                            SpeechRecognizer.CONFIDENCE_SCORES);
+                    float conf = (scores != null && scores.length > 0) ? scores[0] : -1f;
+                    handleHeard(texts.get(0), conf);
+                }
+                @Override public void onPartialResults(Bundle p) { }
+                @Override public void onEvent(int ty, Bundle p) { }
+            });
+        }
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Lang.effectiveTag(langTag()));
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Lang.effectiveTag(langTag()));
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        listening.set(true);
+        showListening();
+        beep(true);
+        try {
+            recognizer.startListening(intent);
+        } catch (Exception e) {
+            listening.set(false);
+            restartListening(1000);
+        }
+    }
+
+    private void showListening() {
+        ui.post(() -> {
+            bigMicView.setText("🎧");
+            bigMicView.setTextColor(GREEN);
+            statusView.setText(t("listening"));
+        });
+    }
+
+    /** 내 목소리 확인 관문: 짧게 녹음해 등록 음높이와 비교 */
+    private void doVoiceGate() {
+        if (gateRecording.get() || !voiceMode.get() || running.get()) return;
+        gateRecording.set(true);
+        gateStop.set(false);
+        ui.post(() -> {
+            bigMicView.setText("🎙");
+            bigMicView.setTextColor(BLUE);
+            statusView.setText(t("voice_gate"));
+        });
+        beep(true);
+        new Thread(() -> {
+            float pitch = VoicePrint.recordPitch(3, gateStop);
+            gateRecording.set(false);
+            if (!voiceMode.get() || running.get()) return;
+            if (pitch <= 0) {
+                // 조용했으면 말없이 다시 확인
+                ui.postDelayed(() -> restartListening(500), 300);
+            } else if (VoicePrint.matches(enrolledPitch(), pitch)) {
+                voiceGatePassed.set(true);
+                setStatus(t("voice_match"));
+                addBubble(t("voice_match"), false);
+                ui.post(this::listenOnce);
+            } else {
+                appendLog("🚫 " + t("voice_mismatch"));
+                addBubble(t("voice_mismatch"), false);
+                ui.postDelayed(() -> restartListening(800), 300);
+            }
+        }).start();
+    }
+
+    /** 들은 말 처리: 확인 답변 / 종료 명령 / 잡음 거르기 / 일반 명령 */
+    private void handleHeard(String text, float confidence) {
+        appendLog("🗣 " + text + (confidence >= 0
+                ? " (" + Math.round(confidence * 100) + "%)" : ""));
+        if (confirmLatch != null) {
+            // 영상 소리가 나는 중의 "예"는 내 대답으로 치지 않음 (버튼으로는 가능)
+            if (guardMedia() && otherMediaPlaying()) {
+                appendLog("🔇 " + t("media_paused"));
+                restartListeningForConfirm();
+                return;
+            }
+            Boolean yn = Lang.parseYesNo(text);
+            if (yn != null) {
+                answerConfirm(yn);
+                return;
+            }
+            speak(t("confirm_msg"));
+            restartListeningForConfirm();
+            return;
+        }
+        int mediaCmd = MediaControl.parse(text);
+        if (mediaCmd != MediaControl.NONE) {
+            voiceGatePassed.set(false);
+            handleMediaCommand(text, mediaCmd);
+            return;
+        }
+        if (mediaListen() && guardMedia() && otherMediaPlaying()) {
+            appendLog("🔇 영상·음악 재생 중이라 미디어 명령만 받아요: " + text);
+            restartListening(400);
+            return;
+        }
+        if (Lang.isStopWord(text)) {
+            speak(t("stopped"));
+            stopVoiceMode();
+            return;
+        }
+        // 잡음 거르기: 너무 짧거나 또렷하지 않은 소리는 실행하지 않음
+        if (guardNoise()) {
+            String trimmed = text.trim();
+            boolean tooShort = trimmed.length() <= 2;
+            boolean unclear = confidence >= 0 && confidence < 0.40f;
+            boolean shortUnclear = !trimmed.contains(" ") && trimmed.length() <= 4
+                    && confidence >= 0 && confidence < 0.55f;
+            if (tooShort || unclear || shortUnclear) {
+                appendLog("🚫 " + t("ignored_noise"));
+                setStatus(t("ignored_noise"));
+                restartListening(400);
+                return;
+            }
+        }
+        voiceGatePassed.set(false);   // 다음 명령은 목소리 확인부터 다시
+        boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
+                && PilotAccessibilityService.instance != null;
+        if (guardConfirm() && ready && !running.get()) {
+            confirmCommandThenRun(text);
+        } else {
+            runCommand(text);
+        }
+    }
+
+    /** 실행 전 확인: 들은 명령을 말풍선으로 보여주고 예/아니오를 듣는다 */
+    private void confirmCommandThenRun(String goal) {
+        String question = String.format(t("heard_confirm"), goal);
+        addBubble(goal, true);
+        addBubble(question, false);
+        setStatus("❓ " + question);
+        speak(question);
+        confirmAnswer = null;
+        CountDownLatch latch = new CountDownLatch(1);
+        confirmLatch = latch;
+        ui.post(() -> confirmDialog = new AlertDialog.Builder(this)
+                .setTitle(t("confirm_title"))
+                .setMessage(question)
+                .setPositiveButton(t("yes"), (d, w) -> answerConfirm(true))
+                .setNegativeButton(t("no"), (d, w) -> answerConfirm(false))
+                .setOnCancelListener(d -> answerConfirm(false))
+                .show());
+        ui.postDelayed(() -> {
+            if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce();
+        }, 3000);
+        new Thread(() -> {
+            boolean answered = false;
+            try { answered = latch.await(15, TimeUnit.SECONDS); }
+            catch (InterruptedException ignored) { }
+            confirmLatch = null;
+            stopListeningOnly();
+            ui.post(() -> { if (confirmDialog != null) confirmDialog.dismiss(); });
+            if (answered && Boolean.TRUE.equals(confirmAnswer)) {
+                ui.post(() -> runCommand(goal, true));
+            } else {
+                addBubble(t("no"), false);
+                restartListening(400);
+            }
+        }).start();
+    }
+
+    private void restartListeningForConfirm() {
+        ui.postDelayed(() -> {
+            if (confirmLatch != null && !listening.get()) listenOnce();
+        }, 600);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == 1 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startVoiceMode();
+        }
+    }
+
+    // ---------- 에이전트 실행 ----------
+
+    private void runCommand(String goal) {
+        int mediaCmd = MediaControl.parse(goal);
+        if (mediaCmd != MediaControl.NONE) { handleMediaCommand(goal, mediaCmd); return; }
+        runCommand(goal, false);
+    }
+
+    /** 유튜브 PiP/음악 플레이어 로컬 제어 (Gemini 없이 바로 실행) */
+    private void handleMediaCommand(String goal, int cmd) {
+        addBubble(goal, true);
+        saveHistory(goal);
+        String msg;
+        switch (cmd) {
+            case MediaControl.PLAY:
+                if (goal.contains("유튜브") || goal.toLowerCase(Locale.ROOT).contains("youtube")) {
+                    openApp("YouTube");
+                    ui.postDelayed(() -> MediaControl.send(this, MediaControl.PLAY), 2500);
+                    msg = "유튜브를 열고 재생할게요.";
+                } else { MediaControl.send(this, cmd); msg = "재생할게요."; }
+                break;
+            case MediaControl.PAUSE: MediaControl.send(this, cmd); msg = "일시정지했어요."; break;
+            case MediaControl.NEXT: MediaControl.send(this, cmd); msg = "다음 곡/영상으로 넘겼어요."; break;
+            case MediaControl.PREV: MediaControl.send(this, cmd); msg = "이전 곡/영상으로 돌아갔어요."; break;
+            case MediaControl.PIP:
+                if (PilotAccessibilityService.instance != null) {
+                    PilotAccessibilityService.instance.pressHome();
+                    msg = "홈으로 나가서 작은 화면(PiP)으로 전환을 시도했어요. "
+                        + "PiP는 유튜브 앱 설정에서 허용돼 있어야 해요.";
+                } else msg = "작은 화면 전환은 화면 조작 기능(접근성)을 켜야 해요.";
+                break;
+            default: msg = t("done"); break;
+        }
+        appendLog("🎵 " + msg);
+        setStatus(msg);
+        addBubble(msg, false);
+        speak(msg);
+        restartListening(1500);
+    }
+
+    /** GitHub Releases 업데이트 확인. manual=false면 저장소 미입력/최신일 때 조용히 */
+    private void checkForUpdate(boolean manual) {
+        String repo = prefs.getString("github_repo", "reachman08/kai-voice").trim();
+        if (repo.isEmpty()) {
+            if (manual) {
+                String msg = "먼저 GitHub 저장소(owner/repo)를 입력해 주세요.";
+                if (updateStatusView != null) updateStatusView.setText(msg);
+                toast(msg);
+            }
+            return;
+        }
+        if (manual && updateStatusView != null) updateStatusView.setText("업데이트 확인 중…");
+        Updater.check(this, repo, (msg, version, apkUrl) -> ui.post(() -> {
+            if (updateStatusView != null) updateStatusView.setText(msg);
+            if (apkUrl != null) {
+                addBubble("🔄 " + msg, false);
+                new AlertDialog.Builder(this)
+                        .setTitle("🔄 새 버전이 있어요")
+                        .setMessage(msg + "\n지금 다운로드해서 설치할까요?")
+                        .setPositiveButton("업데이트", (d, w) ->
+                                Updater.downloadAndInstall(this, apkUrl, version,
+                                        (m2, v2, u2) -> ui.post(() -> {
+                                            if (updateStatusView != null) updateStatusView.setText(m2);
+                                            addBubble(m2, false);
+                                            toast(m2);
+                                        })))
+                        .setNegativeButton(t("no"), null)
+                        .show();
+            } else if (manual) {
+                toast(msg);
+            }
+        }));
+    }
+
+    private void runCommand(String goal, boolean bubbleShown) {
+        String apiKey = prefs.getString("api_key", "").trim();
+        if (apiKey.isEmpty()) {
+            toast(t("need_key"));
+            setStatus(t("need_key"));
+            speak(t("need_key"));
+            restartListening(1500);
+            return;
+        }
+        if (PilotAccessibilityService.instance == null) {
+            toast(t("need_a11y"));
+            setStatus(t("need_a11y"));
+            speak(t("need_a11y"));
+            refreshA11yStatus();
+            restartListening(1500);
+            return;
+        }
+        if (!running.compareAndSet(false, true)) return;
+        stopRequested.set(false);
+        stopListeningOnly();
+        saveHistory(goal);
+        ui.post(() -> {
+            logView.setText("");
+            stopButton.setVisibility(View.VISIBLE);
+            bigMicView.setText("🤔");
+            bigMicView.setTextColor(BLUE);
+        });
+        appendLog("🎯 " + goal);
+        if (!bubbleShown) addBubble(goal, true);
+        setStatus(t("thinking"));
+
+        new Thread(() -> {
+            String result;
+            try {
+                result = agentLoop(apiKey, goal);
+            } catch (Exception e) {
+                result = e.getMessage() != null ? e.getMessage() : t("not_heard");
+                appendLog("❌ " + result);
+            }
+            final String finalResult = result;
+            running.set(false);
+            ui.post(() -> {
+                stopButton.setVisibility(View.GONE);
+                setStatus(finalResult);
+            });
+            addBubble(finalResult, false);
+            speak(finalResult);
+            // 명령이 끝나면 다시 자동으로 듣기. TTS가 말하는 동안은 에코 방지로 기다리고,
+            // TTS 종료 콜백이 재청취를 시작한다. 콜백이 없을 때를 위한 예비 타이머도 둔다.
+            if (voiceMode.get()) {
+                ui.postDelayed(() -> {
+                    if (!ttsSpeaking.get()) restartListening(300);
+                }, 6000);
+            }
+        }).start();
+    }
+
+    private String agentLoop(String apiKey, String goal) throws Exception {
+        StringBuilder history = new StringBuilder();
+        String langName = Lang.englishNameFor(langTag());
+        for (int step = 1; step <= MAX_STEPS; step++) {
+            if (stopRequested.get()) {
+                appendLog("⏹ " + t("stopped"));
+                return t("stopped");
+            }
+            PilotAccessibilityService svc = PilotAccessibilityService.instance;
+            if (svc == null) return t("need_a11y");
+
+            setStatus(t("thinking") + " (" + step + ")");
+            String screen = svc.dumpScreen();
+            JSONObject action = GeminiClient.nextAction(
+                    apiKey, goal, history.toString(), screen, langName);
+            String type = action.optString("action", "wait");
+            String reason = action.optString("reason", "");
+            appendLog("[" + step + "] " + type + (reason.isEmpty() ? "" : " - " + reason));
+            if (!reason.isEmpty()) addBubble(reason, false);
+            history.append(step).append(":").append(type).append(" ").append(reason).append("; ");
+
+            if ("done".equals(type)) {
+                appendLog("✅ " + t("done"));
+                return reason.isEmpty() ? t("done") : reason;
+            }
+            if ("fail".equals(type)) {
+                appendLog("❌ " + reason);
+                return reason.isEmpty() ? t("not_heard") : reason;
+            }
+            if (isRisky(action)) {
+                if (!confirmRiskyByVoice(reason)) {
+                    appendLog("⏹ " + t("no"));
+                    return t("no");
+                }
+            }
+            setStatus(t("running") + " (" + step + ")");
+            execute(svc, type, action);
+            Thread.sleep(1200);
+        }
+        return t("thinking");
+    }
+
+    private boolean isRisky(JSONObject action) {
+        String blob = action.toString().toLowerCase(Locale.ROOT);
+        for (String w : RISKY) if (blob.contains(w)) return true;
+        return false;
+    }
+
+    /** 위험 동작 확인: 음성으로 묻고 예/아니오를 듣는다. 다이얼로그 버튼도 보조로 표시. */
+    private boolean confirmRiskyByVoice(String reason) throws InterruptedException {
+        confirmAnswer = null;
+        CountDownLatch latch = new CountDownLatch(1);
+        confirmLatch = latch;
+        String question = t("confirm_msg") + (reason.isEmpty() ? "" : " " + reason);
+        setStatus("⚠️ " + question);
+        addBubble(question, false);
+        speak(question);
+        ui.post(() -> confirmDialog = new AlertDialog.Builder(this)
+                .setTitle(t("confirm_title"))
+                .setMessage(question)
+                .setPositiveButton(t("yes"), (d, w) -> answerConfirm(true))
+                .setNegativeButton(t("no"), (d, w) -> answerConfirm(false))
+                .setOnCancelListener(d -> answerConfirm(false))
+                .show());
+        ui.postDelayed(() -> { if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce(); }, 4000);
+        boolean answered = latch.await(45, TimeUnit.SECONDS);
+        confirmLatch = null;
+        stopListeningOnly();
+        return answered && Boolean.TRUE.equals(confirmAnswer);
+    }
+
+    private void answerConfirm(boolean yes) {
+        confirmAnswer = yes;
+        ui.post(() -> { if (confirmDialog != null) confirmDialog.dismiss(); });
+        CountDownLatch latch = confirmLatch;
+        if (latch != null) {
+            confirmLatch = null;
+            latch.countDown();
+        }
+    }
+
+    private void execute(PilotAccessibilityService svc, String type, JSONObject a) throws Exception {
+        switch (type) {
+            case "click": svc.clickIndex(a.optInt("index", -1)); break;
+            case "click_xy": svc.tap(a.optInt("x"), a.optInt("y")); break;
+            case "long_click": svc.longClickIndex(a.optInt("index", -1)); break;
+            case "long_click_xy": svc.longTap(a.optInt("x"), a.optInt("y")); break;
+            case "type": svc.typeText(a.optString("text", "")); break;
+            case "set_text": svc.setText(a.optString("text", "")); break;
+            case "clear_text": svc.clearText(); break;
+            case "scroll_down": svc.scrollIndex(a.optInt("index", -1), true); break;
+            case "scroll_up": svc.scrollIndex(a.optInt("index", -1), false); break;
+            case "swipe": svc.swipeDirection(a.optString("direction", "up")); break;
+            case "swipe_xy":
+                svc.swipeCoords(a.optInt("x1"), a.optInt("y1"), a.optInt("x2"), a.optInt("y2"), 350);
+                break;
+            case "back": svc.pressBack(); break;
+            case "home": svc.pressHome(); break;
+            case "recents": svc.pressRecents(); break;
+            case "notifications": svc.openNotifications(); break;
+            case "quick_settings": svc.openQuickSettings(); break;
+            case "lock": svc.lockScreen(); break;
+            case "open_app": openApp(a.optString("app", "")); break;
+            case "open_settings": openSettings(a.optString("screen", "main")); break;
+            case "media_play": MediaControl.send(this, MediaControl.PLAY); break;
+            case "media_pause": MediaControl.send(this, MediaControl.PAUSE); break;
+            case "media_next": MediaControl.send(this, MediaControl.NEXT); break;
+            case "media_prev": MediaControl.send(this, MediaControl.PREV); break;
+            case "wait": Thread.sleep(Math.min(a.optInt("seconds", 2), 10) * 1000L); break;
+            default: break;
+        }
+    }
+
+    /** 시스템 설정 딥링크 (볼륨/밝기/와이파이 등 세세한 설정 바로 열기) */
+    private void openSettings(String screen) {
+        String action;
+        switch (screen) {
+            case "wifi": action = Settings.ACTION_WIFI_SETTINGS; break;
+            case "bluetooth": action = Settings.ACTION_BLUETOOTH_SETTINGS; break;
+            case "sound": action = Settings.ACTION_SOUND_SETTINGS; break;
+            case "display": action = Settings.ACTION_DISPLAY_SETTINGS; break;
+            case "battery": action = Settings.ACTION_BATTERY_SAVER_SETTINGS; break;
+            case "apps": action = Settings.ACTION_APPLICATION_SETTINGS; break;
+            case "language": action = Settings.ACTION_LOCALE_SETTINGS; break;
+            case "date": action = Settings.ACTION_DATE_SETTINGS; break;
+            case "location": action = Settings.ACTION_LOCATION_SOURCE_SETTINGS; break;
+            case "security": action = Settings.ACTION_SECURITY_SETTINGS; break;
+            case "accessibility": action = Settings.ACTION_ACCESSIBILITY_SETTINGS; break;
+            case "network": action = Settings.ACTION_WIRELESS_SETTINGS; break;
+            case "notification": action = Settings.ACTION_APP_NOTIFICATION_SETTINGS; break;
+            default: action = Settings.ACTION_SETTINGS; break;
+        }
+        try {
+            Intent i = new Intent(action);
+            if (Settings.ACTION_APP_NOTIFICATION_SETTINGS.equals(action)) {
+                i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void openApp(String name) {
+        if (name.isEmpty()) return;
+        Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> apps = getPackageManager().queryIntentActivities(main, 0);
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (ResolveInfo info : apps) {
+            String label = info.loadLabel(getPackageManager()).toString();
+            if (label.equalsIgnoreCase(name) || label.toLowerCase(Locale.ROOT).contains(lower)
+                    || info.activityInfo.packageName.toLowerCase(Locale.ROOT).contains(lower)) {
+                Intent launch = getPackageManager()
+                        .getLaunchIntentForPackage(info.activityInfo.packageName);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                    return;
+                }
+            }
+        }
+        appendLog("? " + name);
+    }
+
+    /** 대화 말풍선 추가. mine=true: 내 지시(오른쪽 파란색), false: AI 대답(왼쪽 흰색). 오버레이에도 표시 */
+    private void addBubble(String text, boolean mine) {
+        if (text == null || text.isEmpty()) return;
+        BubbleService.show(this, text, mine);
+        ui.post(() -> {
+            if (chatLayout == null) return;
+            TextView b = new TextView(this);
+            b.setText((mine ? "🗣 " : "🤖 ") + text);
+            b.setTextSize(16);
+            b.setTextColor(mine ? Color.WHITE : TEXT);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(mine ? BLUE : Color.parseColor("#EEF2FF"));
+            bg.setCornerRadius(dp(18));
+            b.setBackground(bg);
+            b.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = mine ? Gravity.END : Gravity.START;
+            lp.setMargins(mine ? dp(48) : 0, dp(4), mine ? 0 : dp(48), dp(4));
+            b.setLayoutParams(lp);
+            chatLayout.addView(b);
+            while (chatLayout.getChildCount() > 30) chatLayout.removeViewAt(0);
+        });
+    }
+
+    // ---------- 도우미 ----------
+
+    private void setStatus(String text) { ui.post(() -> statusView.setText(text)); }
+
+    private void appendLog(String line) {
+        ui.post(() -> {
+            if (logView == null) return;
+            String cur = logView.getText().toString();
+            logView.setText(cur.isEmpty() || cur.equals("—") ? line : cur + "\n" + line);
+        });
+    }
+
+    private void saveHistory(String goal) {
+        String time = new SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(new Date());
+        String old = prefs.getString("history", "");
+        String entry = "• " + time + "  " + goal;
+        String merged = old.isEmpty() || old.equals("—") ? entry : entry + "\n" + old;
+        String[] lines = merged.split("\n");
+        if (lines.length > 10) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 10; i++) sb.append(lines[i]).append(i < 9 ? "\n" : "");
+            merged = sb.toString();
+        }
+        prefs.edit().putString("history", merged).apply();
+        final String show = merged;
+        ui.post(() -> { if (historyView != null) historyView.setText(show); });
+    }
+
+    private void toast(String msg) {
+        ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+    }
+}
