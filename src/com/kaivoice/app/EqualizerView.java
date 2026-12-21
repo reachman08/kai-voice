@@ -13,8 +13,9 @@ import android.view.View;
  *
  * 사용자가 고른 디자인: 작은 블록이 쌓인 막대들이 기준선에서 위로 솟고,
  * 아래쪽 파랑 -> 위쪽 보라 그라데이션, 기준선 아래에 은은한 반사.
- * - IDLE(대기): 낮고 잔잔한 막대, 애니메이션 없음 (조용히 대기)
- * - LISTENING(듣는 중): 실제 목소리 크기(onRmsChanged)에 반응
+ * - OFF(꺼짐, 5.3): 빨간 막대가 낮게 멈춰 있음 (팝업을 눌러 끈 상태)
+ * - IDLE(켜짐·대기): 초록 막대가 낮고 잔잔함, 애니메이션 없음
+ * - LISTENING(듣는 중): 초록 막대가 실제 목소리 크기(onRmsChanged)에 반응
  * - SPEAKING(대답 중): 부드러운 파도
  * - THINKING(실행 중): 차례로 튀는 펄스
  */
@@ -24,6 +25,7 @@ public class EqualizerView extends View {
     public static final int LISTENING = 1;
     public static final int SPEAKING = 2;
     public static final int THINKING = 3;
+    public static final int OFF = 4;   // 5.3: 꺼짐 (빨간색)
 
     private static final int BARS = 15;
     // 막대별 최대 높이 비율 — 참고 이미지처럼 들쭉날쭉한 스펙트럼 모양
@@ -40,6 +42,15 @@ public class EqualizerView extends View {
             Color.parseColor("#93C5FD"), Color.parseColor("#A5B4FC"),
             Color.parseColor("#818CF8"), Color.parseColor("#A855F7"),
             Color.parseColor("#C026D3")};
+    // 5.3: 켜짐(듣는 중/대기)은 초록, 꺼짐은 빨강으로 한눈에 구분
+    private static final int[] GREEN_RAMP = {
+            Color.parseColor("#065F46"), Color.parseColor("#059669"),
+            Color.parseColor("#10B981"), Color.parseColor("#34D399"),
+            Color.parseColor("#6EE7B7"), Color.parseColor("#A7F3D0")};
+    private static final int[] RED_RAMP = {
+            Color.parseColor("#7F1D1D"), Color.parseColor("#B91C1C"),
+            Color.parseColor("#DC2626"), Color.parseColor("#EF4444"),
+            Color.parseColor("#F87171"), Color.parseColor("#FCA5A5")};
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
@@ -58,7 +69,7 @@ public class EqualizerView extends View {
 
     public void setState(int newState) {
         state = newState;
-        if (newState == IDLE) level = 0f;
+        if (newState == IDLE || newState == OFF) level = 0f;
         ensureAnimation();
         invalidate();
     }
@@ -81,8 +92,10 @@ public class EqualizerView extends View {
     }
 
     private int rampColor(float frac) {
-        int idx = Math.round(Math.max(0f, Math.min(1f, frac)) * (RAMP.length - 1));
-        return RAMP[idx];
+        int[] ramp = state == OFF ? RED_RAMP
+                : (state == LISTENING || state == IDLE) ? GREEN_RAMP : RAMP;
+        int idx = Math.round(Math.max(0f, Math.min(1f, frac)) * (ramp.length - 1));
+        return ramp[idx];
     }
 
     @Override
@@ -126,6 +139,9 @@ public class EqualizerView extends View {
                     target = 0.14f + SHAPE[i] * 0.66f * pulse * pulse;
                     break;
                 }
+                case OFF:
+                    target = 0.10f + 0.08f * SHAPE[i];   // 꺼짐: 빨갛고 낮게 멈춤
+                    break;
                 default:
                     target = idleHeight(i);
             }
@@ -137,7 +153,7 @@ public class EqualizerView extends View {
             float cx = slot * i + slot / 2f;
             float barH = heights[i] * maxBarH;
             int segs = Math.max(1, Math.round(barH / step));
-            int baseAlpha = state == IDLE ? 185 : 255;
+            int baseAlpha = state == IDLE ? 200 : state == OFF ? 235 : 255;
 
             // 막대: 기준선에서 위로 블록 쌓기
             for (int s = 0; s < segs; s++) {
@@ -161,7 +177,7 @@ public class EqualizerView extends View {
             }
         }
 
-        if (state != IDLE || moving) {
+        if ((state != IDLE && state != OFF) || moving) {
             animating = true;
             postInvalidateOnAnimation();
         } else {

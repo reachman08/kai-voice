@@ -23,7 +23,9 @@ public class GeminiClient {
         return "너는 안드로이드 폰을 세세하게 조작하는 에이전트야. 사용자의 목표와 현재 화면 상세 목록을 보고, "
             + "다음에 할 동작 하나만 JSON으로 답해. 다른 설명은 쓰지 마.\n"
             + "사용자 언어는 " + langEnglishName + "야. reason과 최종 답변(done/fail의 reason)은 반드시 "
-            + langEnglishName + " 언어로 써. 단, 결제/삭제/전송처럼 위험한 동작이면 reason 맨 앞에 '위험'이라고 표시해.\n"
+            + langEnglishName + " 언어로만 써. 목표나 화면 글자가 다른 언어여도 답변 언어는 바꾸지 마. "
+            + "앱 이름 같은 고유명사만 원래 표기를 써도 돼. "
+            + "단, 결제/삭제/전송처럼 위험한 동작이면 reason 맨 앞에 '위험'이라고 표시해.\n"
             + "화면 목록 형식: [번호] \"글자\" 종류 상태 bounds=[왼쪽,위,오른쪽,아래] center=(x,y). "
             + "종류에는 버튼/입력칸/스위치/체크박스/슬라이더/스크롤영역/이미지 등이 있고, "
             + "스위치·체크박스는 상태:켜짐/꺼짐이 표시돼. 작은 버튼도 번호나 center 좌표로 정확히 누를 수 있어.\n"
@@ -81,6 +83,20 @@ public class GeminiClient {
                                         float[] scores, String recentHistory,
                                         String langEnglishName,
                                         String detectedLangEnglishName) throws Exception {
+        return correctCommand(apiKey, candidates, scores, recentHistory,
+                langEnglishName, detectedLangEnglishName, false);
+    }
+
+    /**
+     * strictSelectedLanguage=true면 사용자가 고른 언어가 절대 기준이다 (5.3).
+     * 예: 한국어로 골랐으면 후보가 영어로 잘못 인식됐어도 한국어 명령으로
+     * 해석해 한국어로 돌려준다. 자동(auto)일 때만 후보 언어를 그대로 유지한다.
+     */
+    public static String correctCommand(String apiKey, List<String> candidates,
+                                        float[] scores, String recentHistory,
+                                        String langEnglishName,
+                                        String detectedLangEnglishName,
+                                        boolean strictSelectedLanguage) throws Exception {
         StringBuilder list = new StringBuilder();
         for (int i = 0; i < candidates.size(); i++) {
             list.append(i + 1).append(". ").append(candidates.get(i));
@@ -92,14 +108,22 @@ public class GeminiClient {
         String detected = (detectedLangEnglishName == null
                 || detectedLangEnglishName.trim().isEmpty())
                 ? "" : " 음성 인식기가 감지한 언어는 " + detectedLangEnglishName + "야.";
+        String langRule = strictSelectedLanguage
+            ? "사용자가 고른 언어는 " + langEnglishName + "이고, 이 언어가 절대 기준이야. "
+                + "사용자는 " + langEnglishName + "로 말했어. 후보가 다른 언어(예: 영어)로 "
+                + "잘못 인식됐으면, " + langEnglishName + " 명령으로 해석해서 "
+                + langEnglishName + "로만 답해. 다른 언어로 번역하거나 답하지 마.\n"
+                + "규칙:\n"
+                + "- 후보 중 사용자가 말했을 가능성이 가장 높은 명령을 골라.\n"
+            : "설정된 언어는 " + langEnglishName + "이지만, 사용자는 어느 언어로든 말할 수 있어."
+                + detected + "\n"
+                + "규칙:\n"
+                + "- 후보 중 사용자가 말했을 가능성이 가장 높은 명령을 골라.\n"
+                + "- 후보가 실제로 쓰인 언어를 그대로 유지해. 다른 언어로 번역하지 마. "
+                + "설정 언어와 후보 언어가 다르면 후보 언어를 믿어.\n";
         String system = "너는 음성 인식 결과를 교정하는 도우미야. 사용자가 안드로이드 폰에 "
             + "음성으로 명령을 말했고, 음성 인식기가 아래 후보들을 냈어. "
-            + "설정된 언어는 " + langEnglishName + "이지만, 사용자는 어느 언어로든 말할 수 있어."
-            + detected + "\n"
-            + "규칙:\n"
-            + "- 후보 중 사용자가 말했을 가능성이 가장 높은 명령을 골라.\n"
-            + "- 후보가 실제로 쓰인 언어를 그대로 유지해. 다른 언어로 번역하지 마. "
-            + "설정 언어와 후보 언어가 다르면 후보 언어를 믿어.\n"
+            + langRule
             + "- 언어가 섞인 명령(예: 한국어 문장 속 영어 앱 이름 YouTube, 일본어 문장 속 LINE)은 "
             + "섞인 그대로 두고, 앱 이름은 원래 표기로 바로잡아.\n"
             + "- 앱 이름, 사람 이름, 고유명사, 숫자가 잘못 인식됐으면 문맥에 맞게 바로잡아. "
@@ -107,12 +131,12 @@ public class GeminiClient {
             + "- 사용자가 말하지 않은 동작을 새로 추가하거나 명령을 바꾸지 마.\n"
             + "- 결제·삭제·전송 같은 중요한 단어는 어느 언어든 후보에 있을 때만 유지해. 없으면 만들지 마.\n"
             + "- 애매하면 1번 후보를 그대로 써.\n"
-            + "- 설명 없이 교정된 명령 한 줄만, 후보와 같은 언어로 답해.";
+            + "- 설명 없이 교정된 명령 한 줄만 답해.";
         String prompt = "최근 명령 기록(문맥 참고용):\n"
             + (recentHistory == null || recentHistory.trim().isEmpty() ? "(없음)" : recentHistory)
             + "\n\n음성 인식 후보:\n" + list
             + "\n교정된 명령 한 줄만 답해.";
-        String out = generateText(apiKey, system, prompt, 120, false);
+        String out = generateText(apiKey, system, prompt, 120, false, 8000, 20000);
         // 혹시 설명/따옴표/번호가 섞여도 첫 줄만 깨끗하게 뽑는다
         String line = out.trim().split("\\R")[0].trim();
         line = line.replaceFirst("^\\d+[.)]\\s*", "");
@@ -135,6 +159,12 @@ public class GeminiClient {
 
     private static String generateText(String apiKey, String system, String prompt,
                                        int maxOutputTokens, boolean json) throws Exception {
+        return generateText(apiKey, system, prompt, maxOutputTokens, json, 20000, 60000);
+    }
+
+    private static String generateText(String apiKey, String system, String prompt,
+                                       int maxOutputTokens, boolean json,
+                                       int connectTimeoutMs, int readTimeoutMs) throws Exception {
         JSONObject body = new JSONObject();
         body.put("systemInstruction", new JSONObject()
                 .put("parts", new JSONArray().put(new JSONObject().put("text", system))));
@@ -146,8 +176,8 @@ public class GeminiClient {
 
         HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(60000);
+        conn.setConnectTimeout(connectTimeoutMs);
+        conn.setReadTimeout(readTimeoutMs);
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setRequestProperty("x-goog-api-key", apiKey);
         conn.setDoOutput(true);

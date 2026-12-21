@@ -106,7 +106,12 @@ public class MainActivity extends Activity {
     private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
     private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
     private boolean asrCorrect() { return prefs.getBoolean("asr_correct", true); }
-    private boolean asrLangDetect() { return prefs.getBoolean("asr_lang_detect", true); }
+    private boolean asrLangDetect() {
+        // 5.3: 언어를 직접 골랐으면 그 언어로 고정한다. 자동 감지는
+        // "자동(폰 언어)"일 때만 동작해, 한국어를 영어로 오인하지 않게 한다.
+        return !Lang.isExplicit(langTag())
+                && prefs.getBoolean("asr_lang_detect", true);
+    }
     // 4.9: 언어 자동 감지 결과와, 이 폰에서 감지가 안 될 때의 세션 내 폴백
     private volatile String detectedLangTag = "";
     private volatile boolean langDetectUnsupported = false;
@@ -152,21 +157,47 @@ public class MainActivity extends Activity {
     // 인식기 자체 삐 소리를 잠깐 음소거로 억제할 때, 우리가 음소거한 스트림만 기억
     private final HashSet<Integer> mutedByUs = new HashSet<>();
     private final Runnable unmuteRunnable = this::unmuteRecognizerBeep;
+    private final Runnable unmuteMusicRunnable = this::unmuteMusicOnly;
+    private volatile long lastMediaOnlyBubbleAt = 0;
 
     private String langTag() { return prefs.getString("language", "auto"); }
     private String t(String key) { return Lang.s(langTag(), key); }
 
     /** 이퀄라이저 상태 전달: 메인 화면 + 팝업 동시 반영 */
     private void setEq(int state) {
+        // 5.3: 멈춰 둔 상태에서는 빨간 OFF로 고정 (초록=켜짐, 빨강=꺼짐)
+        final int shown = listeningHalted()
+                && (state == EqualizerView.IDLE || state == EqualizerView.LISTENING)
+                ? EqualizerView.OFF : state;
         ui.post(() -> {
-            if (eqView != null) eqView.setState(state);
-            if (headerEq != null) headerEq.setState(state);
+            if (eqView != null) eqView.setState(shown);
+            if (headerEq != null) headerEq.setState(shown);
         });
-        BubbleService.updateEqualizer(state, 0f);
+        BubbleService.updateEqualizer(shown, 0f);
+    }
+
+    /** 팝업과 듣기 켜짐 상태를 맞추기 위한 저장값 (5.3) */
+    private void setVoiceModeOnPref(boolean on) {
+        prefs.edit().putBoolean("voice_mode_on", on).apply();
+    }
+
+    /**
+     * 다른 앱을 쓰는 중에도 듣기를 유지할 수 있는지 (5.3).
+     * 사용자가 듣기를 켜 둔 상태(팝업 초록)에서는 팝업이 떠 있는 동안
+     * 다른 앱 위에서도 명령을 받아 실행으로 넘어가게 한다.
+     */
+    private boolean backgroundListenAllowed() {
+        return voiceMode.get() && !listeningHalted()
+                && (screenOffListen() || floatingCircle());
+    }
+
+    private void startKeepAliveSafely() {
+        try { KeepAliveService.start(this); } catch (Exception ignored) { }
     }
 
     /** 실제 목소리 크기(onRmsChanged, 대략 -2~10dB)를 0~1로 바꿔 막대에 반영 */
     private void setEqLevel(float rmsDb) {
+        if (listeningHalted()) return;
         float level = Math.max(0f, Math.min(1f, (rmsDb + 2f) / 12f));
         if (eqView != null) eqView.setLevel(level);
         if (headerEq != null) headerEq.setLevel(level);
@@ -231,8 +262,10 @@ public class MainActivity extends Activity {
         ui.postDelayed(mediaPoll, 1000);
         buildUi();
         if (listeningHalted()) {
+            setVoiceModeOnPref(false);
             ui.post(() -> micButton.setText(t("start_btn")));
             setStatus(t("stopped"));
+            setEq(EqualizerView.OFF);
         }
         if (ttsEnabled()) initTts();   // 음성 대답을 켠 경우에만 TTS 준비
         if (screenOffListen()) KeepAliveService.start(this);
@@ -255,12 +288,16 @@ public class MainActivity extends Activity {
         boolean fromPopup = getIntent() != null
                 && getIntent().getBooleanExtra("listen", false);
         if (fromPopup) getIntent().removeExtra("listen");
-        if (!running.get() && confirmLatch == null) {
+        if (fromPopup && (running.get() || confirmLatch != null)) {
+            pendingExplicitStart = true;   // 실행이 끝나면 듣기 시작 (5.3)
+        } else if (!running.get() && confirmLatch == null) {
             if (fromPopup) startVoiceModeExplicit();
             else if (!listeningHalted()) startVoiceMode();
             else {
+                setVoiceModeOnPref(false);
                 ui.post(() -> micButton.setText(t("start_btn")));
                 setStatus(t("stopped"));
+                setEq(EqualizerView.OFF);
             }
         }
     }
@@ -278,11 +315,12 @@ public class MainActivity extends Activity {
         if (floatingCircle() && !prefs.getBoolean("circle_dismissed", false)) {
             BubbleService.showCircle(this);
         }
-        // 다른 앱을 조작하러 나가면 청취는 멈춘다 (실행 중 명령은 계속).
-        // 4.5: 예약된 자동 재청취도 취소해, 배경에서 혼자 다시 듣고
-        // 띵띵 소리 내는 일이 없게 한다. (화면 꺼짐 모드를 켠 경우만 예외)
-        if (screenOffListen() && voiceMode.get()) {
-            KeepAliveService.start(this);
+        // 5.3: 듣기를 켜 둔 상태(팝업 초록)에서는 다른 앱으로 나가도
+        // 청취를 유지해, 팝업이 떠 있는 동안 말하면 실행으로 넘어간다.
+        // 듣기를 꺼 둔 상태(빨강)에서는 예약된 재청취까지 취소해
+        // 배경에서 혼자 다시 듣고 띵띵 소리 내는 일이 없게 한다.
+        if (backgroundListenAllowed()) {
+            startKeepAliveSafely();
         } else {
             restartToken++;
             gateStop.set(true);
@@ -297,6 +335,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(mediaPoll);
         gateStop.set(true);
         voiceMode.set(false);
+        if (prefs != null) setVoiceModeOnPref(false);
         restartToken++;
         unmuteRecognizerBeep();
         if (recognizer != null) recognizer.destroy();
@@ -687,13 +726,14 @@ public class MainActivity extends Activity {
 
         // 팝업 카드: 작은 팝업 + 말풍선 대답 + 조용히 (음성 대답/삐 소리 기본 꺼짐)
         LinearLayout v42Card = card();
-        v42Card.addView(label("🫧 아이보리 유리 팝업 · 🏝️ 얇은 다이나믹 아일랜드 말풍선 (5.1)", 15, TEXT, true));
+        v42Card.addView(label("🫧 아이보리 유리 팝업 · 🏝️ 얇은 다이나믹 아일랜드 말풍선 (5.3)", 15, TEXT, true));
         TextView v42Desc = label("음성으로 지시하면 허락을 묻지 않고 바로 동작해요. "
                 + "대답은 음성이 아니라 말풍선으로 보여줘서 주변에 시끄럽지 않아요. "
-                + "다른 앱을 쓸 때는 살짝 직사각형 아이보리 유리 팝업이 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
-                + "팝업은 끌어서 옮길 수 있고, 옆의 ✕를 누르면 듣기를 멈추고 팝업이 사라져요. "
+                + "다른 앱을 쓸 때는 살짝 직사각형 아이보리 유리 팝업이 화면에 떠 있어요. "
+                + "팝업을 누르면 이퀄라이저가 초록색으로 듣기 시작하고, 다시 누르면 빨개지며 꺼져요. ✕ 버튼은 없어요. "
+                + "팝업은 끌어서 옮길 수 있고, 길게 누르면 KaiVoice 앱이 열려요. "
                 + "듣기 시작/종료 소리는 나지 않고, 조용하면 자동으로 듣기를 멈춰요. "
-                + "한 번 멈추면 시작 버튼을 누르기 전까지 다른 버튼을 눌러도 다시 듣지 않아요.", 13, SUB, false);
+                + "한 번 멈추면 시작 버튼이나 팝업을 누르기 전까지 다른 버튼을 눌러도 다시 듣지 않아요.", 13, SUB, false);
         v42Desc.setPadding(0, dp(6), 0, 0);
         v42Card.addView(v42Desc);
 
@@ -788,7 +828,15 @@ public class MainActivity extends Activity {
         v48Card.addView(detectedLangView);
         refreshDetectedLangView();
         addGuardSwitch(v48Card, "asr_lang_detect", "asr_lang_detect_desc", "asr_lang_detect", true,
-                () -> { langDetectUnsupported = false; refreshDetectedLangView(); });
+                () -> {
+                    langDetectUnsupported = false;
+                    detectedLangTag = "";
+                    refreshDetectedLangView();
+                    if (voiceMode.get() && !running.get()) {
+                        stopListeningOnly();
+                        restartListening(400);
+                    }
+                });
         if (Build.VERSION.SDK_INT < 34) {
             TextView noDetect = label(t("lang_detect_unsupported"), 13, SUB, false);
             noDetect.setPadding(0, dp(4), 0, 0);
@@ -831,7 +879,11 @@ public class MainActivity extends Activity {
     /** 4.9: 감지된 언어를 설정 카드에 표시 */
     private void refreshDetectedLangView() {
         if (detectedLangView == null) return;
-        final String text = detectedLangTag == null || detectedLangTag.isEmpty()
+        // 5.3: 언어를 직접 골랐으면 감지 결과 대신 고정 언어를 보여준다
+        final String text = Lang.isExplicit(langTag())
+                ? String.format(Locale.getDefault(), t("lang_fixed"),
+                        Lang.displayNameForTag(Lang.effectiveTag(langTag())))
+                : detectedLangTag == null || detectedLangTag.isEmpty()
                 ? t("detected_lang_none")
                 : String.format(Locale.getDefault(), t("detected_lang"),
                         Lang.displayNameForTag(detectedLangTag));
@@ -840,6 +892,13 @@ public class MainActivity extends Activity {
 
     /** 인식 결과/부분 결과에서 감지 언어를 꺼내 저장·표시 (API 34+ 기기만 값을 줌) */
     private void noteDetectedLanguage(Bundle results) {
+        // 5.3: 언어를 직접 골랐으면 감지 결과를 무시한다 (선택 언어 우선).
+        // 한국어로 골랐는데 "감지된 언어: English" 같은 메시지가 뜨지 않게 한다.
+        if (Lang.isExplicit(langTag())) {
+            detectedLangTag = Lang.effectiveTag(langTag());
+            refreshDetectedLangView();
+            return;
+        }
         if (results == null || Build.VERSION.SDK_INT < 34) return;
         String tag = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
         if (tag == null || tag.trim().isEmpty()) return;
@@ -1241,12 +1300,20 @@ public class MainActivity extends Activity {
 
     /** 언어 변경 즉시 적용: UI 다시 그리기 + TTS 언어 + 청취 재시작 */
     private void applyLanguage() {
+        detectedLangTag = Lang.isExplicit(langTag())
+                ? Lang.effectiveTag(langTag()) : "";
+        langDetectUnsupported = false;
         buildUi();
         refreshA11yStatus();
         if (ttsReady) tts.setLanguage(Lang.localeFor(langTag()));
         toast(t("lang_saved"));
         setStatus(t("ready"));
-        if (voiceMode.get()) restartListening(400);
+        setEq(listeningHalted() ? EqualizerView.OFF : EqualizerView.IDLE);
+        if (voiceMode.get() && !running.get()) {
+            // 듣던 세션을 끊어야 새 언어가 바로 적용된다 (5.3)
+            stopListeningOnly();
+            restartListening(400);
+        }
     }
 
     private void refreshA11yStatus() {
@@ -1333,10 +1400,8 @@ public class MainActivity extends Activity {
      * 그래서 그 순간만 미디어/시스템/알림 소리를 잠깐 음소거했다가 곧바로 되돌린다.
      * 원래 음소거돼 있던 스트림은 건드리지 않고, 우리가 음소거한 것만 되돌린다.
      */
-    private void muteRecognizerBeep(long restoreAfterMs) {
+    private void muteStreams(int[] streams) {
         if (audioManager == null) return;
-        int[] streams = {AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM,
-                AudioManager.STREAM_NOTIFICATION};
         for (int stream : streams) {
             try {
                 if (!audioManager.isStreamMute(stream)) {
@@ -1345,12 +1410,39 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) { }
         }
+    }
+
+    private void muteRecognizerBeep(long restoreAfterMs) {
+        muteStreams(new int[]{AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM,
+                AudioManager.STREAM_NOTIFICATION});
         ui.removeCallbacks(unmuteRunnable);
         ui.postDelayed(unmuteRunnable, restoreAfterMs);
     }
 
+    /**
+     * 듣는 동안 시스템/알림 소리만 계속 음소거한다 (5.3).
+     * 종료/오류 삐 소리는 콜백이 온 뒤에 음소거하면 이미 울린 뒤라,
+     * 세션 내내 막아 둬야 띡띡 소리가 안 난다.
+     * 미디어 소리는 영상·음악이 끊기지 않게 시작/종료 순간에만 막는다.
+     */
+    private void muteSystemDuringListening() {
+        muteStreams(new int[]{AudioManager.STREAM_SYSTEM,
+                AudioManager.STREAM_NOTIFICATION});
+    }
+
+    /** 시작 삐 소리가 지난 뒤 미디어 소리만 되돌린다 (시스템은 세션 동안 유지) */
+    private void unmuteMusicOnly() {
+        if (audioManager != null && mutedByUs.remove(AudioManager.STREAM_MUSIC)) {
+            try {
+                audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+            } catch (Exception ignored) { }
+        }
+    }
+
     private void unmuteRecognizerBeep() {
         ui.removeCallbacks(unmuteRunnable);
+        ui.removeCallbacks(unmuteMusicRunnable);
         if (audioManager == null) { mutedByUs.clear(); return; }
         for (int stream : new HashSet<>(mutedByUs)) {
             try {
@@ -1378,7 +1470,7 @@ public class MainActivity extends Activity {
         restartListening(delays[Math.min(silentFails - 1, delays.length - 1)]);
     }
 
-    /** 팝업의 ✕ 버튼: 듣기 중지 + 실행 중단 (소리 없이) */
+    /** 팝업을 탭해 끈 경우: 듣기 중지 + 실행 중단 (소리 없이, 팝업은 빨갛게 남음) */
     public static void stopFromPopup() {
         MainActivity a = instance;
         if (a != null) a.ui.post(a::stopAllFromPopup);
@@ -1392,8 +1484,8 @@ public class MainActivity extends Activity {
         ttsSpeaking.set(false);
         KeepAliveService.stop(this);
         stopVoiceMode();
-        setStatus(t("popup_stopped"));
-        appendLog("⏹ " + t("popup_stopped"));
+        setStatus(t("popup_off"));
+        appendLog("⏹ " + t("popup_off"));
     }
 
     /** 시작 버튼/팝업 탭처럼 사용자가 직접 시작을 누른 경우에만 멈춤을 푼다 (5.1) */
@@ -1416,21 +1508,31 @@ public class MainActivity extends Activity {
             return;
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus(t("not_heard"));
+            setStatus(t("recog_error"));
+            addBubble(t("recog_error"), false);
+            setVoiceModeOnPref(false);
+            setListeningHalted(true);
+            setEq(EqualizerView.OFF);
             return;
         }
         pendingExplicitStart = false;
         voiceMode.set(true);
+        setVoiceModeOnPref(true);
+        stopRequested.set(false);
         silentFails = 0;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ui.post(() -> micButton.setText(t("stop_btn")));
+        setEq(EqualizerView.LISTENING);   // 초록색으로 시작 (5.3)
+        setStatus(t("popup_on"));
+        startKeepAliveSafely();   // 다른 앱으로 나가도 듣기 유지 (5.3)
         restartListening(300);
     }
 
     private void stopVoiceMode() {
-        // 5.1: 한 번 멈추면 시작 버튼을 누르기 전까지 그대로 멈춰 있다.
-        // (종료라고 말했을 때, ✕, 조용해서 자동 중지, 준비 안 됐을 때도 마찬가지)
+        // 5.1: 한 번 멈추면 시작 버튼이나 팝업을 누르기 전까지 그대로 멈춰 있다.
+        // (종료라고 말했을 때, 팝업 탭, 조용해서 자동 중지, 준비 안 됐을 때도 마찬가지)
         setListeningHalted(true);
+        setVoiceModeOnPref(false);
         pendingExplicitStart = false;
         voiceMode.set(false);
         restartToken++;   // 예약된 자동 재청취 취소
@@ -1440,7 +1542,7 @@ public class MainActivity extends Activity {
         stopListeningOnly();
         unmuteRecognizerBeep();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        setEq(EqualizerView.IDLE);
+        setEq(EqualizerView.OFF);   // 빨개지며 꺼짐 (5.3)
         ui.post(() -> micButton.setText(t("start_btn")));
         setStatus(t("stopped"));
     }
@@ -1474,7 +1576,7 @@ public class MainActivity extends Activity {
     /** 영상 소리가 나면 듣기 일시정지, 끝나면 자동 재개 */
     private void checkMediaGuard() {
         if (listeningHalted() || !voiceMode.get() || running.get() || confirmLatch != null) return;
-        if (!foreground.get() && !screenOffListen()) return;  // 배경에서 혼자 듣지 않음
+        if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
         if (!guardMedia() || mediaListen()) {
             // 미디어 명령 듣기가 켜져 있으면 재생 중에도 듣되, 미디어 명령만 실행한다
             if (mediaPaused.get()) { mediaPaused.set(false); restartListening(300); }
@@ -1486,6 +1588,7 @@ public class MainActivity extends Activity {
             stopListeningOnly();
             setEq(EqualizerView.IDLE);
             setStatus(t("media_paused"));
+            addBubble(t("media_paused"), false);
             appendLog("🔇 " + t("media_paused"));
         } else if (playing && listening.get()) {
             stopListeningOnly();
@@ -1499,7 +1602,7 @@ public class MainActivity extends Activity {
     private void restartListening(long delayMs) {
         if (listeningHalted() || !voiceMode.get() || running.get() || correcting.get()
                 || mediaPaused.get() || ttsSpeaking.get()) return;
-        if (!foreground.get() && !screenOffListen()) return;  // 배경에서 혼자 듣지 않음
+        if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
         ui.postDelayed(() -> {
             if (token != restartToken) return;
@@ -1511,8 +1614,8 @@ public class MainActivity extends Activity {
     private void listenOnce() {
         if (listeningHalted() && confirmLatch == null) return;  // 멈춤 상태에서는 듣지 않음 (5.1)
         if (listening.get()) return;       // 이미 듣는 중이면 중복 시작 안 함
-        // 배경에서는 혼자 듣지 않는다 (위험 동작 확인 대답 듣기는 예외)
-        if (!foreground.get() && !screenOffListen() && confirmLatch == null) return;
+        // 배경에서는 듣기가 켜진 경우(팝업 초록)에만 듣는다 (확인 대답 듣기는 예외)
+        if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) return;
         if (ttsSpeaking.get()) {           // 자기 목소리 에코 방지
             ui.postDelayed(this::maybeResumeListening, 500);
             return;
@@ -1532,9 +1635,11 @@ public class MainActivity extends Activity {
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle p) {
                     showListening();
-                    // 시작 삐 소리가 지나갈 때까지만 음소거 유지 후 복원
+                    // 시작 삐 소리가 지나간 뒤 미디어 소리만 복원.
+                    // 시스템/알림은 종료 삐 소리까지 막기 위해 세션 동안 음소거 유지 (5.3)
                     ui.removeCallbacks(unmuteRunnable);
-                    ui.postDelayed(unmuteRunnable, 700);
+                    ui.removeCallbacks(unmuteMusicRunnable);
+                    ui.postDelayed(unmuteMusicRunnable, 700);
                 }
                 @Override public void onBeginningOfSpeech() { }
                 @Override public void onRmsChanged(float v) { setEqLevel(v); }
@@ -1547,7 +1652,7 @@ public class MainActivity extends Activity {
                 @Override public void onError(int error) {
                     listening.set(false);
                     setEq(EqualizerView.IDLE);
-                    muteRecognizerBeep(700);   // 오류 삐 소리 억제
+                    muteRecognizerBeep(900);   // 오류 삐 소리 억제
                     // 4.9: 이 폰이 언어 자동 감지를 못 하면, 감지 없이 고른 언어로 다시 듣는다
                     if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
                             || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
@@ -1558,19 +1663,53 @@ public class MainActivity extends Activity {
                         else if (voiceMode.get() && !running.get()) restartListening(300);
                         return;
                     }
+                    if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                            || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                        // 고른 언어를 이 폰이 못 듣는 경우: 조용히 반복하지 않고 이유를 보여준다
+                        appendLog("🌐 " + t("lang_detect_unsupported"));
+                        addBubble(t("lang_detect_unsupported"), false);
+                        stopVoiceMode();
+                        return;
+                    }
                     if (confirmLatch != null) { restartListeningForConfirm(); return; }
-                    if (!voiceMode.get() || running.get()) return;
+                    if (!voiceMode.get() || running.get() || listeningHalted()) return;
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         stopVoiceMode();
                         setStatus(t("voice_fail_perm"));
                         addBubble(t("voice_fail_perm"), false);
                         return;
                     }
-                    // 무음/오류가 이어지면 간격을 늘리고, 계속되면 자동 중지 (띵띵 방지)
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                            || error == SpeechRecognizer.ERROR_CLIENT) {
+                        // 인식기가 바쁘면 새로 만들어 다시 듣는다. 예전에는 이 오류가
+                        // 무음으로 세어져 띡띡 소리만 나고 명령이 실행되지 않았다 (5.3).
+                        appendLog("⚠️ " + t("recog_busy"));
+                        setStatus(t("recog_busy"));
+                        ui.post(() -> {
+                            if (recognizer != null) recognizer.destroy();
+                            recognizer = null;
+                        });
+                        restartListening(900);
+                        return;
+                    }
+                    if (error == SpeechRecognizer.ERROR_NETWORK
+                            || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                            || error == SpeechRecognizer.ERROR_SERVER
+                            || error == SpeechRecognizer.ERROR_AUDIO) {
+                        // 네트워크/서버/마이크 오류는 이유를 말풍선으로 분명히 보여준다
+                        appendLog("⚠️ " + t("recog_error") + " (" + error + ")");
+                        setStatus(t("recog_error"));
+                        addBubble(t("recog_error"), false);
+                        onSilentFail();
+                        return;
+                    }
+                    // 무음/못 들음(ERROR_NO_MATCH, SPEECH_TIMEOUT 등)이 이어지면
+                    // 간격을 늘리고, 계속되면 자동 중지 (띵띵 방지)
                     onSilentFail();
                 }
                 @Override public void onResults(Bundle results) {
                     listening.set(false);
+                    muteRecognizerBeep(900);   // 종료 삐 소리 억제 (5.3)
                     setEq(EqualizerView.IDLE);
                     clearPartial();
                     ArrayList<String> texts = results.getStringArrayList(
@@ -1616,9 +1755,9 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         // 온라인 인식이 더 정확하므로 오프라인 우선은 끈다
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
-        // 4.9 언어 자동 감지 (API 34+ 지원 기기): 말씀하시는 언어를 스스로 알아채
-        // 그 언어로 듣고, 문장 중간에 언어가 바뀌어도 따라간다.
-        // 고른/폰 언어를 맨 앞에 두고, 지원 언어 전체를 후보로 준다.
+        // 언어 자동 감지는 "자동(폰 언어)"일 때만 (5.3).
+        // 언어를 직접 골랐으면(예: 한국어 ko-KR) 감지/전환을 아예 켜지 않아
+        // 한국어가 영어로 오인되지 않게 그 언어로 고정해서 듣는다.
         if (asrLangDetect() && !langDetectUnsupported
                 && Build.VERSION.SDK_INT >= 34) {
             ArrayList<String> allowed = Lang.detectionAllowedTags(langTag());
@@ -1641,17 +1780,25 @@ public class MainActivity extends Activity {
         // 4.9: 선택 언어(+감지 언어)의 흔한 명령·앱 이름을 힌트로 줘서
         // 어느 언어든 인식률을 올린다 (지원 기기에서만 동작)
         intent.putExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
-                Lang.biasingStringsFor(langTag(), detectedLangTag));
+                Lang.biasingStringsFor(langTag(),
+                        Lang.isExplicit(langTag()) ? null : detectedLangTag));
         listening.set(true);
         showListening();
-        muteRecognizerBeep(2500);   // 시작 삐 소리 억제 (준비되면 더 일찍 복원)
+        muteRecognizerBeep(2500);   // 시작 삐 소리 억제 (준비되면 미디어만 복원)
+        muteSystemDuringListening();   // 종료/오류 삐 소리까지 세션 내내 억제 (5.3)
         try {
             recognizer.startListening(intent);
         } catch (Exception e) {
             listening.set(false);
-            unmuteRecognizerBeep();
+            muteRecognizerBeep(700);
+            ui.post(() -> {
+                if (recognizer != null) recognizer.destroy();
+                recognizer = null;
+            });
+            appendLog("⚠️ " + t("recog_busy"));
+            setStatus(t("recog_busy"));
             if (confirmLatch != null) restartListeningForConfirm();
-            else onSilentFail();
+            else restartListening(900);
         }
     }
 
@@ -1679,6 +1826,7 @@ public class MainActivity extends Activity {
             gateRecording.set(false);
             if (!voiceMode.get() || running.get()) return;
             if (pitch <= 0) {
+                addBubble(t("not_heard"), false);
                 ui.post(this::onSilentFail);   // 조용하면 간격을 늘리고 결국 중지
             } else if (VoicePrint.matches(enrolledPitch(), pitch)) {
                 silentFails = 0;
@@ -1687,6 +1835,7 @@ public class MainActivity extends Activity {
                 ui.post(this::listenOnce);
             } else {
                 appendLog("🚫 " + t("voice_mismatch"));
+                addBubble(t("voice_mismatch"), false);
                 ui.post(this::onSilentFail);
             }
         }).start();
@@ -1696,7 +1845,9 @@ public class MainActivity extends Activity {
     private void handleHeardCandidates(ArrayList<String> rawTexts, float[] rawScores) {
         // 5.1: 이미 명령을 실행/교정 중이면 같은 인식 결과가 또 들어와도 중복 처리하지 않는다
         if ((running.get() || correcting.get()) && confirmLatch == null) {
-            appendLog("⏭ 이미 처리 중이라 같은 명령을 또 실행하지 않았어요.");
+            appendLog("⏭ " + t("already_running"));
+            setStatus(t("already_running"));
+            addBubble(t("already_running"), false);
             return;
         }
         // 빈 후보·중복 제거 (순서 유지), 점수도 같이 정리
@@ -1738,6 +1889,7 @@ public class MainActivity extends Activity {
                 if (yn != null) { answerConfirm(yn); return; }
             }
             setStatus("❓ " + t("confirm_msg"));
+            addBubble(t("confirm_msg"), false);
             restartListeningForConfirm();
             return;
         }
@@ -1749,8 +1901,14 @@ public class MainActivity extends Activity {
             return;
         }
         if (mediaListen() && guardMedia() && otherMediaPlaying()) {
-            appendLog("🔇 영상·음악 재생 중이라 미디어 명령만 받아요: " + text);
-            onSilentFail();   // 영상 소리에 계속 반응하며 띵띵거리지 않게
+            appendLog("🔇 " + t("media_only") + " (" + text + ")");
+            setStatus(t("media_only"));
+            long now = System.currentTimeMillis();
+            if (now - lastMediaOnlyBubbleAt > 10000) {
+                lastMediaOnlyBubbleAt = now;
+                addBubble(t("media_only"), false);
+            }
+            restartListening(1200);   // 조용히 버리지 않고 계속 듣는다 (5.3)
             return;
         }
         if (Lang.isStopWord(text)) {
@@ -1784,12 +1942,14 @@ public class MainActivity extends Activity {
                 }
             }
             if ((tooShort || unclear || shortUnclear) && !hasClearAlternative) {
-                appendLog("🚫 " + t("ignored_noise"));
-                setStatus(t("ignored_noise"));
+                // 조용히 버리면 "말했는데 작동 안 한다"가 되므로 이유를 말풍선으로 보여준다 (5.3)
+                appendLog("🚫 " + t("ignored_noise") + ": " + text);
+                setStatus(t("not_heard"));
+                addBubble(t("not_heard"), false);
                 if (micLevelView != null) ui.post(() -> {
                     if (micLevelView != null) micLevelView.setText(t("mic_low"));
                 });
-                onSilentFail();   // 주변 소리가 계속 들려도 무한 재시작 안 함
+                restartListening(800);
                 return;
             }
         }
@@ -1812,14 +1972,20 @@ public class MainActivity extends Activity {
                 .replaceAll("[\\s\\p{Punct}]+", " ").trim();
     }
 
-    /** 같은 명령이 짧은 시간에 또 들어오면 중복 실행으로 보고 막는다 (5.1) */
+    /**
+     * 같은 명령이 아주 짧은 시간에 또 들어오면 중복 실행으로 보고 막는다 (5.1).
+     * 5.3: 10초는 너무 길어, 실행이 안 돼서 다시 말한 명령까지 막았다.
+     * 3.5초로 줄이고, 막을 때는 이유를 말풍선으로 보여주고 다시 듣는다.
+     */
     private boolean isDuplicateCommand(String text) {
         String norm = normalizeCommand(text);
         long now = System.currentTimeMillis();
         if (!norm.isEmpty() && norm.equals(lastCommandNorm)
-                && now - lastCommandAt < 10000) {
-            appendLog("⏭ 같은 명령을 방금 처리해서 또 실행하지 않았어요: " + text);
-            setStatus("같은 명령을 방금 처리했어요. 잠시 뒤 다시 말씀해 주세요.");
+                && now - lastCommandAt < 3500) {
+            appendLog("⏭ " + t("duplicate_cmd") + ": " + text);
+            setStatus(t("duplicate_cmd"));
+            addBubble(t("duplicate_cmd"), false);
+            if (voiceMode.get() && !running.get()) restartListening(1000);
             return true;
         }
         lastCommandNorm = norm;
@@ -1851,16 +2017,22 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String corrected = fallback;
             try {
-                String detectedName = detectedLangTag == null || detectedLangTag.isEmpty()
+                boolean strict = Lang.isExplicit(langTag());
+                String detectedName = strict || detectedLangTag == null
+                        || detectedLangTag.isEmpty()
                         ? null : Lang.englishNameFor(detectedLangTag);
                 String out = GeminiClient.correctCommand(apiKey, texts, scores,
-                        history, Lang.englishNameFor(langTag()), detectedName);
+                        history, Lang.englishNameFor(langTag()), detectedName, strict);
                 if (out != null && !out.trim().isEmpty()) corrected = out.trim();
             } catch (Exception e) {
                 appendLog("✏️ 후보 교정 실패, 들은 대로 실행해요.");
             }
             correcting.set(false);
-            if (!voiceMode.get() || listeningHalted()) return;   // 그 사이 멈췄으면 실행 안 함
+            if (!voiceMode.get() || listeningHalted()) {
+                // 그 사이 멈췄으면 실행하지 않되, 이유를 말풍선으로 보여준다 (5.3)
+                addBubble(t("popup_off"), false);
+                return;
+            }
             final String goal = corrected;
             if (!goal.equals(fallback)) {
                 appendLog(String.format(Locale.getDefault(), t("asr_corrected"), goal));
@@ -1928,6 +2100,13 @@ public class MainActivity extends Activity {
                 && pendingExplicitStart) {
             // 시작 버튼을 눌러서 권한을 받은 경우에만 바로 시작 (5.1)
             startVoiceMode();
+        } else if (code == 1) {
+            pendingExplicitStart = false;
+            setVoiceModeOnPref(false);
+            setListeningHalted(true);
+            setEq(EqualizerView.OFF);
+            setStatus(t("voice_fail_perm"));
+            addBubble(t("voice_fail_perm"), false);
         }
     }
 
@@ -2010,21 +2189,24 @@ public class MainActivity extends Activity {
     private void runCommand(String goal, boolean bubbleShown) {
         String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
+            lastCommandNorm = "";   // 준비 후 같은 명령을 다시 말하면 실행되게 (5.3)
             setStatus(t("need_key"));
-            addBubble(t("need_key"), false);
-            stopVoiceMode();   // 준비 안 됐으면 혼자 계속 말하지 않고 멈춤
+            addBubble(t("need_key") + "\n" + t("popup_off"), false);
+            stopVoiceMode();   // 준비 안 됐으면 혼자 계속 말하지 않고 멈춤 (빨간 팝업)
             return;
         }
         if (PilotAccessibilityService.instance == null) {
+            lastCommandNorm = "";
             setStatus(t("need_a11y"));
-            addBubble(t("need_a11y"), false);
+            addBubble(t("need_a11y") + "\n" + t("popup_off"), false);
             refreshA11yStatus();
             stopVoiceMode();
             return;
         }
         if (!running.compareAndSet(false, true)) {
-            appendLog("⏭ 아직 실행 중이라 새 명령을 또 시작하지 않았어요: " + goal);
-            setStatus("아직 실행 중이에요. 끝나면 다시 말씀해 주세요.");
+            appendLog("⏭ " + t("already_running") + ": " + goal);
+            setStatus(t("already_running"));
+            addBubble(t("already_running"), false);
             return;
         }
         stopRequested.set(false);
@@ -2060,7 +2242,9 @@ public class MainActivity extends Activity {
             // 명령이 끝나면 다시 자동으로 듣기. TTS가 말하는 동안은 에코 방지로 기다리고,
             // TTS 종료 콜백이 재청취를 시작한다. 콜백이 없을 때를 위한 예비 타이머도 둔다.
             silentFails = 0;
-            if (voiceMode.get()) {
+            if (pendingExplicitStart && !voiceMode.get()) {
+                ui.post(this::startVoiceModeExplicit);
+            } else if (voiceMode.get()) {
                 ui.postDelayed(() -> {
                     if (!ttsSpeaking.get()) restartListening(300);
                 }, ttsEnabled() ? 6000 : 400);

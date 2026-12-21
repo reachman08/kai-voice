@@ -29,11 +29,9 @@ import android.widget.Toast;
  * - 팝업: 살짝 직사각형(가로가 조금 더 긴 둥근 사각형) 유리 질감으로
  *   다른 앱 위에 항상 떠 있다. 뒤가 블러처럼 비치는 반투명 배경에
  *   블록 세그먼트 이퀄라이저(파랑->보라, 반사 포함)가 선명하게 보인다 (5.0).
- *   탭하면 KaiVoice가 열리며 듣기 시작, 드래그로 이동, 길게 누르면 숨김.
- *   음성 지시 중에는 목소리 크기에 반응해 오르락내리락하고,
- *   대기 중에는 잔잔하게 멈춰 있다.
- * - ✕ 종료 버튼 (4.5): 팝업 오른쪽 위에 붙어 있고, 누르면 듣기를 멈추고
- *   팝업이 사라진다. 드래그하면 팝업과 함께 이동한다.
+ *   탭하면 듣기 켜기/끄기 토글 (5.3): 켜지면 이퀄라이저가 초록색으로
+ *   목소리에 반응하고, 끄면 빨개지며 멈춘다. ✕ 버튼은 없앴다.
+ *   드래그로 이동, 길게 누르면 KaiVoice 앱 열기.
  * - 말풍선: KaiVoice의 대답을 음성이 아니라 말풍선으로 보여준다.
  *   기본은 다이나믹 아일랜드 스타일 (4.7): 화면 상단 중앙, 전면 카메라
  *   (펀치홀) 아래에서 검은 알약(pill)이 부드럽게 커지며 아이콘+이퀄라이저+
@@ -116,7 +114,7 @@ public class BubbleService extends Service {
                     if (b.circleEq.getState() != state) b.circleEq.setState(state);
                     b.circleEq.setLevel(level);
                 }
-                if (b.islandEq != null && state != EqualizerView.IDLE) {
+                if (b.islandEq != null && state != EqualizerView.IDLE && state != EqualizerView.OFF) {
                     if (b.islandEq.getState() != state) b.islandEq.setState(state);
                     b.islandEq.setLevel(level);
                 }
@@ -169,16 +167,37 @@ public class BubbleService extends Service {
 
     // ---------- 작은 팝업 (살짝 직사각형 유리) ----------
 
+    /** 지금 듣기가 켜진 상태인지 (팝업 탭 토글 판단, 5.3) */
+    private boolean listeningOn() {
+        android.content.SharedPreferences prefs =
+                getSharedPreferences("kaivoice", MODE_PRIVATE);
+        return prefs.getBoolean("voice_mode_on", false)
+                && !prefs.getBoolean("listening_halted", false);
+    }
+
+    private String langText(String key) {
+        String tag = getSharedPreferences("kaivoice", MODE_PRIVATE)
+                .getString("language", "auto");
+        return Lang.s(tag, key);
+    }
+
     private void showCircleView() {
         ui.post(() -> {
             try {
-                if (circleBox != null) return;   // 이미 떠 있음
+                if (circleBox != null) {
+                    // 이미 떠 있으면 켜짐/꺼짐 색만 현재 상태에 맞춘다
+                    if (circleEq != null) {
+                        circleEq.setState(listeningOn()
+                                ? (eqState == EqualizerView.OFF
+                                        ? EqualizerView.IDLE : eqState)
+                                : EqualizerView.OFF);
+                    }
+                    return;
+                }
 
-                // 팝업(72x58dp, 살짝 직사각형) + 오른쪽 위 ✕ 버튼(26dp)을
-                // 담는 88x74dp 상자. ✕는 실수로 눌리지 않게 살짝 겹쳐 둔다.
-                // 배경은 1번 디자인처럼 뒤가 비치는 반투명 유리 질감:
-                // 오버레이에서는 진짜 블러가 어려워 반투명 그라데이션과
-                // 빛 번짐(글로우)으로 최대한 비슷하게 만든다 (5.0).
+                // 팝업만 띄운다 (72x58dp, 살짝 직사각형). ✕ 버튼은 5.3에서 없앴다.
+                // 배경은 뒤가 비치는 아이보리 반투명 유리 질감 (5.1).
+                // 탭 = 듣기 켜기(초록)/끄기(빨강), 드래그 = 이동, 길게 = 앱 열기.
                 circleBox = new FrameLayout(this);
                 circle = new FrameLayout(this);
                 circle.setBackground(glassBackground(dp(18)));
@@ -186,7 +205,10 @@ public class BubbleService extends Service {
                 circle.setClipToOutline(true);
                 circle.setContentDescription("KaiVoice");
                 circleEq = new EqualizerView(this);
-                circleEq.setState(eqState);
+                circleEq.setState(listeningOn()
+                        ? (eqState == EqualizerView.OFF
+                                ? EqualizerView.IDLE : eqState)
+                        : EqualizerView.OFF);
                 circleEq.setLevel(eqLevel);
                 FrameLayout.LayoutParams eqParams =
                         new FrameLayout.LayoutParams(dp(54), dp(42));
@@ -194,49 +216,20 @@ public class BubbleService extends Service {
                 circle.addView(circleEq, eqParams);
                 FrameLayout.LayoutParams circleParams =
                         new FrameLayout.LayoutParams(dp(72), dp(58));
-                circleParams.gravity = Gravity.BOTTOM | Gravity.START;
+                circleParams.gravity = Gravity.CENTER;
                 circleBox.addView(circle, circleParams);
 
-                TextView closeBtn = new TextView(this);
-                closeBtn.setText("✕");
-                closeBtn.setTextSize(13);
-                closeBtn.setGravity(Gravity.CENTER);
-                closeBtn.setTextColor(Color.WHITE);
-                GradientDrawable closeBg = new GradientDrawable();
-                closeBg.setShape(GradientDrawable.OVAL);
-                closeBg.setColor(Color.parseColor("#E11D48"));
-                closeBg.setStroke(Math.max(1, dp(1)), Color.WHITE);
-                closeBtn.setBackground(closeBg);
-                closeBtn.setElevation(dp(8));
-                closeBtn.setContentDescription("KaiVoice 종료");
-                FrameLayout.LayoutParams closeParams =
-                        new FrameLayout.LayoutParams(dp(26), dp(26));
-                closeParams.gravity = Gravity.TOP | Gravity.END;
-                circleBox.addView(closeBtn, closeParams);
-                closeBtn.setOnClickListener(v -> {
-                    // 듣기 중지 + 실행 중단 + 팝업 숨김 (소리 없이)
-                    getSharedPreferences("kaivoice", MODE_PRIVATE).edit()
-                            .putBoolean("circle_dismissed", true).apply();
-                    MainActivity.stopFromPopup();
-                    hideCircleView();
-                    hideBubbleOnly();
-                    Toast.makeText(BubbleService.this,
-                            "KaiVoice 듣기를 멈췄어요. 다시 쓰려면 KaiVoice 앱을 여세요.",
-                            Toast.LENGTH_SHORT).show();
-                    stopIfIdle();
-                });
-
-                circleLp = overlayParams(dp(88), dp(74));
+                circleLp = overlayParams(dp(72), dp(58));
                 circleLp.gravity = Gravity.TOP | Gravity.START;
                 // 마지막 위치 기억 (없으면 오른쪽 중간쯤)
                 android.content.SharedPreferences prefs =
                         getSharedPreferences("kaivoice", MODE_PRIVATE);
                 int screenW = getResources().getDisplayMetrics().widthPixels;
                 int screenH = getResources().getDisplayMetrics().heightPixels;
-                circleLp.x = prefs.getInt("circle_x", screenW - dp(104));
+                circleLp.x = prefs.getInt("circle_x", screenW - dp(88));
                 circleLp.y = prefs.getInt("circle_y", screenH / 3);
 
-                // 드래그/탭/길게 누르기는 팝업에서 받는다 (✕와 함께 이동)
+                // 드래그/탭/길게 누르기 구분
                 circle.setOnTouchListener(new View.OnTouchListener() {
                     private int startX, startY;
                     private float touchX, touchY;
@@ -274,14 +267,38 @@ public class BubbleService extends Service {
                                             .putInt("circle_y", circleLp.y)
                                             .apply();
                                 } else if (held >= 600) {
-                                    // 길게 누르면 숨김
+                                    // 길게 누르면 앱 열기 (듣기 상태는 그대로)
+                                    Intent open = new Intent(BubbleService.this, MainActivity.class);
+                                    open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                                    startActivity(open);
+                                } else if (listeningOn()) {
+                                    // 탭해서 끄기: 빨개지며 멈추고, 팝업은 그대로 남는다
+                                    getSharedPreferences("kaivoice", MODE_PRIVATE).edit()
+                                            .putBoolean("listening_halted", true)
+                                            .putBoolean("voice_mode_on", false)
+                                            .putBoolean("circle_dismissed", false)
+                                            .apply();
+                                    eqState = EqualizerView.OFF;
+                                    eqLevel = 0f;
+                                    if (circleEq != null) circleEq.setState(EqualizerView.OFF);
+                                    MainActivity.stopFromPopup();
                                     Toast.makeText(BubbleService.this,
-                                            "팝업을 숨겼어요. KaiVoice 앱을 열면 다시 나와요.",
+                                            langText("popup_off"),
                                             Toast.LENGTH_SHORT).show();
-                                    hideCircleView();
-                                    stopIfIdle();
+                                    showBubble(langText("popup_off"), false);
                                 } else {
-                                    // 탭: KaiVoice 열기 (열리면 자동으로 듣기 시작)
+                                    // 탭해서 켜기: 초록색으로 듣기 시작
+                                    getSharedPreferences("kaivoice", MODE_PRIVATE).edit()
+                                            .putBoolean("listening_halted", false)
+                                            .putBoolean("voice_mode_on", true)
+                                            .putBoolean("circle_dismissed", false)
+                                            .apply();
+                                    eqState = EqualizerView.LISTENING;
+                                    if (circleEq != null) {
+                                        circleEq.setState(EqualizerView.LISTENING);
+                                        circleEq.setLevel(0.35f);
+                                    }
                                     Intent open = new Intent(BubbleService.this, MainActivity.class);
                                     open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                                             | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -434,7 +451,7 @@ public class BubbleService extends Service {
                 }
 
                 islandAvatar.setAnimate(!mine);
-                islandEq.setState(eqState != EqualizerView.IDLE ? eqState
+                islandEq.setState(eqState != EqualizerView.IDLE && eqState != EqualizerView.OFF ? eqState
                         : (mine ? EqualizerView.THINKING : EqualizerView.SPEAKING));
                 islandEq.setLevel(eqLevel);
                 islandText.setText(text);
