@@ -111,6 +111,9 @@ public class MainActivity extends Activity {
     private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
     private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
     private boolean asrCorrect() { return prefs.getBoolean("asr_correct", true); }
+    // 6.0: 기본은 AudioRecord 직접 녹음 + Gemini 오디오 전사.
+    // 끄면 예전 SpeechRecognizer 방식으로 듣는다(폴백).
+    private boolean geminiAudio() { return prefs.getBoolean("gemini_audio", true); }
     private boolean asrLangDetect() {
         // 5.3: 언어를 직접 골랐으면 그 언어로 고정한다. 자동 감지는
         // "자동(폰 언어)"일 때만 동작해, 한국어를 영어로 오인하지 않게 한다.
@@ -188,6 +191,11 @@ public class MainActivity extends Activity {
     private volatile long lastPartialUiAt = 0;
     private volatile String lastPartialText = "";
     private volatile int confirmListenAttempts = 0;
+    // 6.0: 직접 녹음 중단 신호와 전사 중 표시 (전사 중에는 재청취하지 않음)
+    private final AtomicBoolean recorderStop = new AtomicBoolean(false);
+    private final AtomicBoolean transcribing = new AtomicBoolean(false);
+    private volatile int transcribeFails = 0;
+    private volatile long lastNotHeardBubbleAt = 0;
     private android.media.AudioFocusRequest audioFocusRequest;
     private static boolean crashLoggerInstalled = false;
 
@@ -225,6 +233,28 @@ public class MainActivity extends Activity {
 
     private void startKeepAliveSafely() {
         try { KeepAliveService.start(this); } catch (Exception ignored) { }
+    }
+
+    /** 6.0: 직접 녹음의 실제 음량(0~1)을 이퀄라이저와 마이크 막대에 반영 */
+    private void setEqLevel01(float level, float rms) {
+        if (listeningHalted()) return;
+        float clamped = Math.max(0f, Math.min(1f, level));
+        ui.post(() -> {
+            if (eqView != null) eqView.setLevel(clamped);
+            if (headerEq != null) headerEq.setLevel(clamped);
+        });
+        BubbleService.updateEqualizer(EqualizerView.LISTENING, clamped);
+        long now = System.currentTimeMillis();
+        if (micLevelView != null && now - lastMicUiAt > 150) {
+            lastMicUiAt = now;
+            int filled = Math.round(clamped * 10f);
+            StringBuilder bar = new StringBuilder();
+            for (int i = 0; i < 10; i++) bar.append(i < filled ? "█" : "░");
+            final String text = rms < 0.006f
+                    ? t("mic_low")
+                    : String.format(Locale.getDefault(), t("mic_level"), bar.toString());
+            ui.post(() -> { if (micLevelView != null) micLevelView.setText(text); });
+        }
     }
 
     /** 실제 목소리 크기(onRmsChanged, 대략 -2~10dB)를 0~1로 바꿔 막대에 반영 */
@@ -384,6 +414,7 @@ public class MainActivity extends Activity {
         DiagLog.log("app", "onDestroy");
         ui.removeCallbacks(mediaPoll);
         gateStop.set(true);
+        recorderStop.set(true);   // 6.0: 직접 녹음 중단
         voiceMode.set(false);
         if (prefs != null) setVoiceModeOnPref(false);
         restartToken++;
@@ -893,6 +924,14 @@ public class MainActivity extends Activity {
         detectedLangView.setPadding(0, dp(4), 0, 0);
         v48Card.addView(detectedLangView);
         refreshDetectedLangView();
+        addGuardSwitch(v48Card, "gemini_audio", "gemini_audio_desc", "gemini_audio", true,
+                () -> {
+                    // 방식이 바뀌면 듣던 세션을 끊고 새 방식으로 다시 듣는다
+                    stopListeningOnly();
+                    if (voiceMode.get() && !running.get() && !listeningHalted()) {
+                        restartListening(400);
+                    }
+                });
         addGuardSwitch(v48Card, "asr_lang_detect", "asr_lang_detect_desc", "asr_lang_detect", true,
                 () -> {
                     langDetectUnsupported = false;
@@ -1903,7 +1942,19 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+        if (geminiAudio()) {
+            // 6.0: 직접 녹음 + Gemini 전사는 API 키가 있어야 들을 수 있다.
+            // 키가 없으면 조용히 실패하지 않고 분명히 안내하고 멈춘다.
+            if (prefs.getString("api_key", "").trim().isEmpty()) {
+                setStatus(t("need_key"));
+                addBubble(t("need_key") + "\n" + t("popup_off"), false);
+                appendLog("⚠️ " + t("need_key"));
+                setVoiceModeOnPref(false);
+                setListeningHalted(true);
+                setEq(EqualizerView.WARN);
+                return;
+            }
+        } else if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             setStatus(t("recog_error"));
             addBubble(t("recog_error"), false);
             setVoiceModeOnPref(false);
@@ -1960,6 +2011,7 @@ public class MainActivity extends Activity {
     private void stopListeningOnly() {
         listening.set(false);
         asrSessionActive.set(false);
+        recorderStop.set(true);   // 6.0: 직접 녹음 중이면 즉시 중단
         setEq(EqualizerView.IDLE);
         ui.post(() -> { if (recognizer != null) recognizer.cancel(); });
     }
@@ -2012,6 +2064,7 @@ public class MainActivity extends Activity {
 
     private void restartListening(long delayMs) {
         if (listeningHalted() || !voiceMode.get() || running.get() || correcting.get()
+                || transcribing.get()
                 || mediaPaused.get() || ttsSpeaking.get()) return;
         if (!foreground.get() && !backgroundListenAllowed()) return;  // 꺼진 상태에서는 배경에서 듣지 않음
         final int token = ++restartToken;   // 이전 예약은 무효화 (중복 시작 방지)
@@ -2020,11 +2073,21 @@ public class MainActivity extends Activity {
         ui.postDelayed(() -> {
             if (token != restartToken) return;
             if (voiceMode.get() && !running.get() && !correcting.get()
+                    && !transcribing.get()
                     && !listening.get() && !asrSessionActive.get()) listenOnce();
         }, delayMs);
     }
 
+    /**
+     * 듣기 한 번. 6.0부터 기본은 AudioRecord 직접 녹음 + Gemini 오디오 전사이고,
+     * 설정에서 끄면 예전 SpeechRecognizer 경로(폴백)로 듣는다.
+     */
     private void listenOnce() {
+        if (geminiAudio()) listenOnceGemini();
+        else listenOnceRecognizer();
+    }
+
+    private void listenOnceRecognizer() {
         if (listeningHalted() && confirmLatch == null) return;  // 멈춤 상태에서는 듣지 않음 (5.1)
         if (listening.get() || asrSessionActive.get()) return;  // 세션 중복 시작 금지 (5.5)
         // 5.5: 최소 재시작 간격 — 너무 잦은 시작이 띡띡 소리와 흔들림을 만든다
@@ -2295,6 +2358,230 @@ public class MainActivity extends Activity {
                         Math.min(busyFails - 1, busyDelays.length - 1)]);
             }
         }
+    }
+
+    /**
+     * 6.0 핵심: AudioRecord로 직접 녹음해 Gemini 오디오 전사로 명령을 받는다.
+     * SpeechRecognizer가 목소리를 전혀 인식하지 못하는 문제를 우회한다.
+     * 녹음 스레드에서 VAD로 발화를 잡고, 전사 결과를 기존 명령 실행
+     * 경로(handleHeardCandidates)에 그대로 투입한다. 확인(예/아니오)
+     * 대답 듣기도 같은 경로를 쓴다.
+     */
+    private void listenOnceGemini() {
+        if (listeningHalted() && confirmLatch == null) return;
+        if (listening.get() || asrSessionActive.get() || transcribing.get()) return;
+        if (!foreground.get() && !backgroundListenAllowed() && confirmLatch == null) return;
+        if (ttsSpeaking.get()) {           // 자기 목소리 에코 방지
+            ui.postDelayed(this::maybeResumeListening, 500);
+            return;
+        }
+        if (confirmLatch == null && guardMedia() && !mediaListen() && otherMediaPlaying()) {
+            mediaPaused.set(true);          // 영상 소리 중에는 듣지 않음
+            checkMediaGuard();
+            return;
+        }
+        final String apiKey = prefs.getString("api_key", "").trim();
+        if (apiKey.isEmpty()) {
+            // 키가 없으면 전사할 수 없다. 분명히 안내하고 멈춘다.
+            setEq(EqualizerView.WARN);
+            setStatus(t("need_key"));
+            addBubble(t("need_key") + "\n" + t("popup_off"), false);
+            appendLog("⚠️ " + t("need_key"));
+            DiagLog.log("rec", "API 키 없음 - 듣기 중단");
+            if (confirmLatch != null) answerConfirm(false);
+            stopVoiceMode();
+            return;
+        }
+        final boolean confirming = confirmLatch != null;
+        sessionMaxRms = -99f;
+        sessionRmsSamples = 0;
+        sessionSpeechBegan = false;
+        sessionPartialSeen = false;
+        if (lastVoiceActivityAt == 0) lastVoiceActivityAt = System.currentTimeMillis();
+        listening.set(true);
+        asrSessionActive.set(true);
+        recorderStop.set(false);
+        lastListenStartAt = System.currentTimeMillis();
+        asrRestartCount++;
+        DiagLog.log("rec", "listenOnceGemini #" + asrRestartCount
+                + " lang=" + Lang.effectiveTag(langTag())
+                + " fg=" + foreground.get() + " confirm=" + confirming
+                + " 무음연속=" + silentFails);
+        showListening();
+        // 확인 대답은 짧게(대기 10초/최대 6초/침묵 0.9초),
+        // 일반 명령은 말 시작을 30초까지 기다리고 최대 15초, 침묵 1.2초에 종료
+        final long waitMs = confirming ? 10000 : 30000;
+        final long maxMs = confirming ? 6000 : 15000;
+        final long silenceMs = confirming ? 900 : 1200;
+        new Thread(() -> {
+            GeminiRecorder.Result r = GeminiRecorder.recordUtterance(
+                    recorderStop, waitMs, maxMs, silenceMs,
+                    guardVoice() ? enrolledPitch() : -1f,
+                    (level, rms) -> {
+                        sessionRmsSamples++;
+                        float rmsDb = rms > 0.0001f
+                                ? (float) (20 * Math.log10(rms)) : -80f;
+                        if (rmsDb > sessionMaxRms) sessionMaxRms = rmsDb;
+                        if (rms > 0.010f) {
+                            sessionSpeechBegan = true;
+                            noteVoiceActivity("rec-rms", rmsDb);
+                        }
+                        setEqLevel01(level, rms);
+                    });
+            listening.set(false);
+            asrSessionActive.set(false);
+            handleRecordedUtterance(apiKey, r, confirming);
+        }).start();
+    }
+
+    /** 녹음 결과 처리: 전사해서 기존 명령 경로에 투입하거나, 이유를 분명히 보여준다 */
+    private void handleRecordedUtterance(String apiKey, GeminiRecorder.Result r,
+                                         boolean confirming) {
+        DiagLog.log("rec", "녹음 결과 error=" + r.error
+                + " durationMs=" + r.durationMs + " speechMs=" + r.speechMs
+                + " maxRms=" + String.format(Locale.US, "%.4f", r.maxRms)
+                + " pitch=" + Math.round(r.pitch)
+                + " confirm=" + confirming);
+        if (r.error == GeminiRecorder.STOPPED) {
+            setEq(EqualizerView.IDLE);
+            return;
+        }
+        if (r.error == GeminiRecorder.MIC_ERROR) {
+            // 마이크 소리가 전혀 안 들어옴: 권한/충돌 안내를 분명히 보여준다
+            boolean permissionGranted = checkSelfPermission(
+                    Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            String msg = permissionGranted ? t("mic_no_input") : t("voice_fail_perm");
+            setEq(EqualizerView.WARN);
+            setStatus(msg);
+            appendLog("🎙 " + msg);
+            DiagLog.log("rec", "마이크 입력 없음 permission=" + permissionGranted
+                    + " maxRms=" + String.format(Locale.US, "%.4f", r.maxRms));
+            if (!permissionGranted) {
+                addBubble(msg, false);
+                if (confirmLatch != null) answerConfirm(false);
+                stopVoiceMode();
+                return;
+            }
+            if (confirmLatch != null) { restartListeningForConfirm(); return; }
+            busyFails++;
+            if (busyFails >= 5) {
+                busyFails = 0;
+                setEq(EqualizerView.ERROR);
+                addBubble(msg + "\n" + t("popup_off"), false);
+                stopVoiceMode();
+                return;
+            }
+            if (busyFails == 2) addBubble(msg, false);
+            long[] delays = {1500, 3000, 6000, 10000};
+            restartListening(delays[Math.min(busyFails - 1, delays.length - 1)]);
+            return;
+        }
+        if (r.error == GeminiRecorder.NO_SPEECH || r.wav == null) {
+            // 말이 없었으면 API를 부르지 않고 조용히 다시 대기한다
+            setEq(EqualizerView.IDLE);
+            if (confirmLatch != null) restartListeningForConfirm();
+            else if (voiceMode.get() && !running.get()) onSilentFail();
+            return;
+        }
+        busyFails = 0;
+        noteVoiceActivity("rec-speech", sessionMaxRms);
+        // 내 목소리 확인이 켜져 있으면, 녹음한 발화 자체의 음높이로 판정한다.
+        // 예전처럼 관문에서 따로 녹음해 두 번 말하게 하지 않는다.
+        if (!confirming && guardVoice() && enrolledPitch() > 0 && r.pitch > 0) {
+            double diff = VoicePrint.semitoneDiff(enrolledPitch(), r.pitch);
+            DiagLog.log("voice", "발화 음높이 판정 pitch=" + Math.round(r.pitch)
+                    + " enrolled=" + Math.round(enrolledPitch())
+                    + " diffSemitones=" + String.format(Locale.US, "%.1f", diff));
+            if (!VoicePrint.matches(enrolledPitch(), r.pitch) && diff > 6.0) {
+                appendLog("🚫 " + t("voice_mismatch"));
+                addBubble(t("voice_mismatch"), false);
+                setEq(EqualizerView.WARN);
+                restartListening(800);
+                return;
+            }
+        }
+        // 전사 중: 파란 라이트(THINKING)로 작동 중임을 보여준다
+        transcribing.set(true);
+        setEq(EqualizerView.THINKING);
+        setStatus(t("transcribing"));
+        final byte[] wav = r.wav;
+        new Thread(() -> {
+            String text = null;
+            String errorMsg = null;
+            try {
+                text = GeminiClient.transcribe(apiKey, wav,
+                        Lang.englishNameFor(langTag()),
+                        Lang.isExplicit(langTag()), confirming);
+            } catch (Exception e) {
+                errorMsg = e.getMessage() != null ? e.getMessage() : t("recog_error");
+            }
+            transcribing.set(false);
+            // 전사하는 동안 사용자가 멈췄으면(팝업 끄기/종료) 실행하지 않는다
+            if (confirming && confirmLatch == null) {
+                DiagLog.log("rec", "확인 전사 도착했지만 확인이 이미 끝나 버림");
+                return;
+            }
+            if (!confirming && (listeningHalted() || !voiceMode.get())) {
+                DiagLog.log("rec", "전사 도착했지만 듣기가 멈춰 있어 실행 안 함");
+                addBubble(t("popup_off"), false);
+                return;
+            }
+            DiagLog.log("rec", "전사 결과 confirm=" + confirming
+                    + " text=" + (text == null ? "(오류)" : text)
+                    + (errorMsg != null ? " error=" + errorMsg : ""));
+            if (errorMsg != null) {
+                transcribeFails++;
+                setEq(EqualizerView.WARN);
+                setStatus(errorMsg);
+                appendLog("⚠️ " + errorMsg);
+                if (errorMsg.contains("API 키가 맞지")) {
+                    addBubble(errorMsg + "\n" + t("popup_off"), false);
+                    if (confirmLatch != null) answerConfirm(false);
+                    stopVoiceMode();
+                    return;
+                }
+                if (transcribeFails == 1 || transcribeFails % 3 == 0) {
+                    addBubble(errorMsg, false);
+                }
+                if (confirmLatch != null) restartListeningForConfirm();
+                else if (voiceMode.get() && !running.get() && !listeningHalted()) {
+                    long[] delays = {1500, 3000, 6000, 10000};
+                    restartListening(delays[
+                            Math.min(transcribeFails - 1, delays.length - 1)]);
+                }
+                return;
+            }
+            transcribeFails = 0;
+            if (text == null || text.trim().isEmpty()) {
+                // 소리는 있었지만 명령으로 들리지 않음.
+                // 영상 소리 중이면 조용히 다시 듣고, 말풍선은 너무 자주 띄우지 않는다
+                // (주변 대화/TV 소리마다 말풍선이 반복되는 것 방지).
+                boolean mediaPlaying = guardMedia() && otherMediaPlaying();
+                setEq(mediaPlaying ? EqualizerView.IDLE : EqualizerView.WARN);
+                setStatus(t("not_heard"));
+                long nowMs = System.currentTimeMillis();
+                if (!mediaPlaying && nowMs - lastNotHeardBubbleAt > 15000) {
+                    lastNotHeardBubbleAt = nowMs;
+                    addBubble(t("not_heard"), false);
+                }
+                appendLog("🗣 " + t("not_heard"));
+                if (confirmLatch != null) restartListeningForConfirm();
+                else restartListening(800);
+                return;
+            }
+            final String heard = text.trim();
+            sessionPartialSeen = true;
+            if (partialView != null) ui.post(() -> {
+                if (partialView != null) partialView.setText(
+                        String.format(Locale.getDefault(), t("partial_heard"), heard));
+            });
+            setEq(EqualizerView.IDLE);
+            // 기존 명령 실행 경로에 그대로 투입 (확인/미디어/종료/위험 확인 포함).
+            // 전사 결과는 한 줄이므로 후보 교정은 다시 하지 않는다.
+            ArrayList<String> texts = new ArrayList<>();
+            texts.add(heard);
+            ui.post(() -> handleHeardCandidates(texts, null));
+        }).start();
     }
 
     private void showListening() {

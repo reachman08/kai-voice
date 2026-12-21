@@ -180,6 +180,61 @@ public class GeminiClient {
         return generateText(apiKey, system, prompt, maxOutputTokens, json, 20000, 60000);
     }
 
+    /**
+     * 6.0: 녹음한 WAV를 Gemini 오디오 전사로 명령 한 줄로 바꾼다.
+     * generateContent의 parts에 inlineData(audio/wav, base64)와 전사 지시를
+     * 함께 보낸다. 말소리가 없거나 주변 소리뿐이면 빈 문자열을 돌려준다.
+     */
+    public static String transcribe(String apiKey, byte[] wav,
+                                    String langEnglishName,
+                                    boolean strictSelectedLanguage,
+                                    boolean confirmMode) throws Exception {
+        String langRule = strictSelectedLanguage
+            ? "사용자는 " + langEnglishName + "로 말했어. 전사는 반드시 "
+                + langEnglishName + "로만 써. 다른 언어로 번역하지 마. "
+            : "사용자가 말한 언어를 그대로 전사해. 번역하지 마. "
+                + "기본 언어는 " + langEnglishName + "야. ";
+        String system = "너는 음성 명령 전사 도우미야. 녹음에서 폰 주인(가장 가깝고 또렷한 목소리)이 "
+            + "폰에 지시하는 명령만 전사해. " + langRule
+            + "규칙:\n"
+            + "- 전사한 명령 한 줄만 답해. 설명, 따옴표, 마침표 장식은 쓰지 마.\n"
+            + "- 앱 이름은 원래 표기로 써 (예: YouTube, LINE, 카카오톡).\n"
+            + "- 텔레비전·영상·주변 사람 말소리 같은 배경 소리는 무시해. "
+            + "가장 가까운 목소리의 지시만 골라.\n"
+            + "- 결제·삭제·전송 같은 중요한 단어는 실제로 들릴 때만 써. 지어내지 마.\n"
+            + "- 말소리가 없거나, 잡음뿐이거나, 지시로 볼 수 없으면 "
+            + "정확히 [NO_SPEECH] 라고만 답해.\n"
+            + (confirmMode
+                ? "- 지금은 예/아니오 대답을 듣는 중이야. 들린 대답 한 줄만 전사해.\n"
+                : "- 사용자가 말하지 않은 동작을 추가하거나 명령을 바꾸지 마.\n");
+        String prompt = confirmMode
+            ? "이 녹음에서 예/아니오 대답을 전사해줘."
+            : "이 녹음에서 사용자의 음성 명령을 전사해줘.";
+        JSONObject body = new JSONObject();
+        body.put("systemInstruction", new JSONObject()
+                .put("parts", new JSONArray().put(new JSONObject().put("text", system))));
+        JSONArray parts = new JSONArray();
+        parts.put(new JSONObject().put("inlineData", new JSONObject()
+                .put("mimeType", "audio/wav")
+                .put("data", android.util.Base64.encodeToString(
+                        wav, android.util.Base64.NO_WRAP))));
+        parts.put(new JSONObject().put("text", prompt));
+        body.put("contents", new JSONArray().put(new JSONObject().put("parts", parts)));
+        JSONObject gen = new JSONObject()
+                .put("maxOutputTokens", 200)
+                .put("temperature", 0);
+        body.put("generationConfig", gen);
+        String out = postGenerate(apiKey, body, 15000, 45000);
+        String line = out == null ? "" : out.trim().split("\\R")[0].trim();
+        if (line.length() >= 2
+                && ((line.startsWith("\"") && line.endsWith("\""))
+                || (line.startsWith("“") && line.endsWith("”")))) {
+            line = line.substring(1, line.length() - 1).trim();
+        }
+        if (line.contains("[NO_SPEECH]")) return "";
+        return line;
+    }
+
     private static String generateText(String apiKey, String system, String prompt,
                                        int maxOutputTokens, boolean json,
                                        int connectTimeoutMs, int readTimeoutMs) throws Exception {
@@ -191,6 +246,13 @@ public class GeminiClient {
         JSONObject gen = new JSONObject().put("maxOutputTokens", maxOutputTokens);
         if (json) gen.put("responseMimeType", "application/json");
         body.put("generationConfig", gen);
+        return postGenerate(apiKey, body, connectTimeoutMs, readTimeoutMs);
+    }
+
+    /** generateContent 공통 전송/응답 파싱 (텍스트·오디오 전사 공용) */
+    private static String postGenerate(String apiKey, JSONObject body,
+                                       int connectTimeoutMs, int readTimeoutMs)
+            throws Exception {
 
         HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
         conn.setRequestMethod("POST");
@@ -235,7 +297,11 @@ public class GeminiClient {
             }
             StringBuilder text = new StringBuilder();
             for (int i = 0; i < parts.length(); i++) {
-                text.append(parts.getJSONObject(i).optString("text"));
+                JSONObject part = parts.getJSONObject(i);
+                text.append(part.optString("text"));
+                // 전사 전용 응답 형식(parts[].audioTranscription.text)도 읽는다
+                JSONObject at = part.optJSONObject("audioTranscription");
+                if (at != null) text.append(at.optString("text"));
             }
             return text.toString();
         } finally {

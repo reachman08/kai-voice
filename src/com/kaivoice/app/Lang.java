@@ -508,8 +508,8 @@ public class Lang {
         put("en","popup_stopped","⏹ Stopped listening. Open the KaiVoice app to use it again.");
 
         // 음성 인식 정확도 (4.8) + 모든 언어 인식률 (4.9)
-        put("ko","asr_title","🎯 음성 인식 정확도 (5.3)");
-        put("ko","asr_desc","한국어뿐 아니라 모든 언어에서 잘 듣게 했어요. 언어별 흔한 명령·앱 이름을 힌트로 주고, 말이 끊기지 않게 기다리고, 인식 후보를 여러 개 받아 가장 좋은 것을 골라요. 듣는 동안 들리는 말이 화면에 바로 보여요.");
+        put("ko","asr_title","🎯 음성 인식 (6.0: 직접 녹음 + Gemini 전사)");
+        put("ko","asr_desc","6.0부터 폰 음성 인식기 대신 마이크로 직접 녹음해 Gemini가 알아들어요. 평소 목소리로 말씀하시면 되고, 말이 끝나면 잠시 뒤 실행해요. API 키가 필요해요.");
         put("ko","asr_lang_detect","🌐 언어 자동 감지");
         put("ko","asr_lang_detect_desc","언어를 직접 고르면(예: 한국어) 그 언어로 고정해서 들어요. 자동 감지는 언어를 \"자동(폰 언어)\"으로 둔 경우에만 동작해요. 한국어로 골랐는데 영어로 잘못 듣는 일이 없게 했어요.");
         put("ko","detected_lang","감지된 언어: %s");
@@ -526,19 +526,19 @@ public class Lang {
         put("ko","partial_heard","👂 듣는 중: %s");
         put("ko","lang_chosen_ok","✅ 선택하신 언어(%s)로 듣고 있어요. 폰 언어와 달라도 괜찮아요.");
         put("ko","recog_lang_info","지금 음성 인식 언어: %s · 폰 언어: %s");
-        put("en","asr_title","🎯 Speech recognition accuracy (5.3)");
-        put("en","asr_desc","Tuned to listen well in every language, not just Korean. It hints common commands and app names in your language, waits so speech is not cut off, and picks the best of several candidates. Words appear on screen while you speak.");
+        put("en","asr_title","🎯 Speech recognition (6.0: direct recording + Gemini)");
+        put("en","asr_desc","From 6.0, KaiVoice records directly with the microphone and Gemini transcribes it, instead of the phone speech recognizer. Speak in your normal voice; it runs shortly after you finish. An API key is required.");
         put("en","asr_lang_detect","🌐 Auto-detect language");
         put("en","asr_lang_detect_desc","If you pick a language yourself (for example Korean), listening is fixed to that language. Auto-detection only works when the language is set to Auto (phone language), so Korean speech is not misheard as English.");
         put("en","detected_lang","Detected language: %s");
         put("en","detected_lang_none","Detected language: none yet (speak and it will show here)");
         put("en","lang_detect_unsupported","This phone does not support language auto-detection (needs Android 14+). It listens in the chosen language, and AI correction still helps with other languages.");
-        put("ja","asr_title","🎯 音声認識の正確さ (5.3)");
+        put("ja","asr_title","🎯 音声認識 (6.0)");
         put("ja","asr_lang_detect","🌐 言語の自動検出");
         put("ja","asr_lang_detect_desc","初期設定はオンです。対応スマホ（Android 14以上）では、話す言語を自動で見分けてその言語で聞きます。オフにすると上で選んだ言語だけで聞きます。");
         put("ja","detected_lang","検出された言語：%s");
         put("ja","detected_lang_none","検出された言語：まだありません（話すとここに出ます）");
-        put("my","asr_title","🎯 အသံမှတ်သားမှု တိကျမှု (5.3)");
+        put("my","asr_title","🎯 အသံမှတ်သားမှု (6.0)");
         put("my","asr_lang_detect","🌐 ဘာသာစကား အလိုအလျောက် သိရှိရန်");
         put("my","asr_lang_detect_desc","မူလအတိုင်း ဖွင့်ထားပါတယ်။ ပံ့ပိုးသော ဖုန်း (Android 14 နှင့်အထက်) တွင် ပြောသော ဘာသာစကားကို အလိုအလျောက် သိရှိ၍ ထိုဘာသာဖြင့် နားထောင်ပါမယ်။ ပိတ်ထားလျှင် အထက်တွင် ရွေးထားသော ဘာသာဖြင့်သာ နားထောင်ပါမယ်။");
         put("my","detected_lang","သိရှိသော ဘာသာစကား - %s");
@@ -672,6 +672,20 @@ public class Lang {
         put("en","battery_btn","🔋 Exempt from battery optimization");
         put("en","battery_desc","Samsung battery saver can kill background listening. Allow the exemption above; if it still stops, set KaiVoice to 'Unrestricted' in Settings > Battery > Background usage limits.");
         put("en","a11y_not_bound","⚠️ Accessibility is on but the service is not bound yet. Turn KaiVoice off and on again in accessibility settings.");
+
+        // 6.0: 직접 녹음 + Gemini 오디오 전사
+        put("ko","gemini_audio","🎙 직접 녹음해서 Gemini로 알아듣기 (권장)");
+        put("ko","gemini_audio_desc","기본은 켜져 있어요. 마이크로 직접 녹음해 Gemini가 명령을 알아들어요. 폰 음성 인식기가 목소리를 못 알아듣는 문제를 피할 수 있고, 듣기 시작/종료 삐 소리도 없어요. API 키가 필요하고, 말이 끝나면 전사하는 동안 잠깐 기다려요. 끄면 예전 폰 음성 인식 방식으로 들어요.");
+        put("ko","transcribing","💙 들었어요. 알아듣는 중이에요…");
+        put("en","gemini_audio","🎙 Record directly and transcribe with Gemini (recommended)");
+        put("en","gemini_audio_desc","On by default. KaiVoice records with the microphone and Gemini transcribes your command, avoiding phone recognizer failures and beep sounds. An API key is required, and there is a short wait while it transcribes after you finish speaking. Turn off to use the old phone speech recognizer.");
+        put("en","transcribing","💙 Heard you. Transcribing…");
+        put("ja","gemini_audio","🎙 直接録音してGeminiで聞き取る（推奨）");
+        put("ja","gemini_audio_desc","初期設定はオンです。マイクで直接録音し、Geminiが命令を聞き取ります。スマホの音声認識が声を聞き取れない問題を避けられ、開始・終了のビープ音もありません。APIキーが必要で、話し終わった後に少し待ちます。オフにすると従来のスマホ音声認識に戻ります。");
+        put("ja","transcribing","💙 聞きました。聞き取り中です…");
+        put("my","gemini_audio","🎙 တိုက်ရိုက် အသံဖမ်းပြီး Gemini ဖြင့် နားလည်ရန် (အကြံပြုသည်)");
+        put("my","gemini_audio_desc","မူလအတိုင်း ဖွင့်ထားပါတယ်။ မိုက်ခရိုဖုန်းဖြင့် တိုက်ရိုက် အသံဖမ်းပြီး Gemini က အမိန့်ကို နားလည်ပါမည်။ ဖုန်း အသံမှတ်သားစနစ် မကြားနိုင်သော ပြဿနာကို ရှောင်နိုင်ပြီး စတင်/ရပ် အသံလည်း မရှိပါ။ API key လိုအပ်ပြီး ပြောပြီးနောက် ခဏ စောင့်ရပါမည်။ ပိတ်လျှင် ယခင် ဖုန်း အသံမှတ်သားနည်းသို့ ပြန်သွားပါမည်။");
+        put("my","transcribing","💙 ကြားလိုက်ပါပြီ။ နားလည်နေပါတယ်…");
 
     }
 
