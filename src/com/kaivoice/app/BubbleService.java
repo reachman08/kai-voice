@@ -74,6 +74,9 @@ public class BubbleService extends Service {
     // 다이나믹 아일랜드 크기 (4.7, 5.0에서 얇게): 작게 시작해 내용만큼 커진다
     private static final int ISLAND_SMALL_W = 96;    // dp, 카메라 아래 작은 알약 (5.1 더 얇게)
     private static final int ISLAND_SMALL_H = 24;    // dp, 얇고 세련되게
+    // 5.6: 상태바(카메라 영역) 아래 여백. 6dp -> 2dp로 줄여 전면 카메라 바로 아래에 붙인다.
+    // 상태바와 겹치지 않는 최소 여백이라 카메라를 가리지 않는다.
+    private static final int ISLAND_TOP_GAP_DP = 2;
 
     public static boolean canShow(Context ctx) {
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx);
@@ -527,9 +530,9 @@ public class BubbleService extends Service {
                     // 바꾸면 오버레이가 위아래로 흔들려 보였다.
                     islandLp = overlayParams(dp(ISLAND_SMALL_W), dp(ISLAND_SMALL_H));
                     // 상단 중앙: 삼성 S24 전면 카메라(펀치홀) 바로 아래.
-                    // 상태바와 겹치지 않게 상태바 높이 + 6dp 아래에 둔다.
+                    // 5.6: 상태바와 겹치지 않는 최소 여백(2dp)만 두고 카메라에 가깝게 붙인다.
                     islandLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                    islandLp.y = statusBarHeight() + dp(6);
+                    islandLp.y = statusBarHeight() + dp(ISLAND_TOP_GAP_DP);
                     island.setBackground(islandBackground(dp(ISLAND_SMALL_H)));
                     setIslandContentAlpha(0f);
                     windowManager().addView(island, islandLp);
@@ -551,9 +554,14 @@ public class BubbleService extends Service {
                         View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
                 int targetW = Math.max(dp(ISLAND_SMALL_W), island.getMeasuredWidth());
                 int targetH = Math.max(dp(ISLAND_SMALL_H), island.getMeasuredHeight());
-                if (islandLp.width != targetW || islandLp.height != targetH) {
+                // 5.6: 이미 떠 있던 알약도 매번 카메라 바로 아래 위치로 맞춘다
+                // (회전 등으로 상태바 높이가 바뀌어도 카메라와 가깝게 유지).
+                int targetY = statusBarHeight() + dp(ISLAND_TOP_GAP_DP);
+                if (islandLp.width != targetW || islandLp.height != targetH
+                        || islandLp.y != targetY) {
                     islandLp.width = targetW;
                     islandLp.height = targetH;
+                    islandLp.y = targetY;
                     island.setBackground(islandBackground(targetH));
                     try { windowManager().updateViewLayout(island, islandLp); }
                     catch (Exception ignored) { }
