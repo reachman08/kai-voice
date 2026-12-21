@@ -2823,6 +2823,12 @@ public class MainActivity extends Activity {
      * 3.5초로 줄이고, 막을 때는 이유를 말풍선으로 보여주고 다시 듣는다.
      */
     private boolean isDuplicateCommand(String text) {
+        // 6.1: "내려줘"를 다시 말하면 한 번 더 내려야 하므로 중복으로 막지 않는다
+        if (isPureScrollGoal(text)) {
+            lastCommandNorm = normalizeCommand(text);
+            lastCommandAt = System.currentTimeMillis();
+            return false;
+        }
         String norm = normalizeCommand(text);
         long now = System.currentTimeMillis();
         if (!norm.isEmpty() && norm.equals(lastCommandNorm)
@@ -3039,7 +3045,103 @@ public class MainActivity extends Activity {
         }));
     }
 
+    // ---------- 스크롤 한 번만 (6.1) ----------
+
+    /** 목표에 스크롤 지시가 들어 있는지: 1=아래로, -1=위로, 0=없음 */
+    private int scrollDirection(String goal) {
+        if (goal == null) return 0;
+        String g = goal.toLowerCase(Locale.ROOT);
+        String[] down = {"아래로", "내려줘", "내려 줘", "내려라", "내리자", "밑으로",
+                "스크롤 내려", "스크롤해", "스크롤 해", "스크롤다운",
+                "scroll down", "scroll", "swipe up", "下にスクロール", "スクロールして",
+                "向下滚动", "往下", "baja", "desplaza hacia abajo", "descends",
+                "runter", "nach unten", "вниз", "नीचे", "xuống", "ke bawah",
+                "ลง", "အောက်သို့", "aşağı"};
+        String[] up = {"위로", "올려줘", "올려 줘", "올려라", "스크롤 올려", "스크롤업",
+                "scroll up", "swipe down", "上にスクロール", "向上滚动", "往上",
+                "sube", "desplaza hacia arriba", "monte", "hoch", "nach oben",
+                "вверх", "ऊपर", "lên", "ke atas", "ขึ้น", "အပေါ်သို့", "yukarı"};
+        for (String w : up) if (g.contains(w)) return -1;
+        for (String w : down) if (g.contains(w)) return 1;
+        return 0;
+    }
+
+    /**
+     * 순수 스크롤 명령인지 ("아래로 내려줘", "유튜브에서 아래로 내려줘").
+     * 열기/검색/재생 등 다른 동작이 섞이면 에이전트 루프로 보낸다.
+     */
+    private boolean isPureScrollGoal(String goal) {
+        if (scrollDirection(goal) == 0) return false;
+        String g = goal.toLowerCase(Locale.ROOT);
+        String[] other = {"열어", "열고", "검색", "찾아", "눌러", "재생", "틀어",
+                "켜줘", "꺼줘", "닫아", "보여줘", "open", "search", "play",
+                "click", "tap", "開いて", "検索", "再生", "打开", "搜索", "播放"};
+        for (String w : other) if (g.contains(w)) return false;
+        return g.length() <= 40;
+    }
+
+    private boolean isScrollAction(String type, JSONObject a) {
+        if ("scroll_down".equals(type) || "scroll_up".equals(type)) return true;
+        if ("swipe".equals(type)) {
+            String d = a.optString("direction", "");
+            return "up".equals(d) || "down".equals(d);
+        }
+        if ("swipe_xy".equals(type)) {
+            int dx = Math.abs(a.optInt("x2") - a.optInt("x1"));
+            int dy = Math.abs(a.optInt("y2") - a.optInt("y1"));
+            return dy > dx && dy > 100;
+        }
+        return false;
+    }
+
+    /**
+     * 순수 스크롤 명령은 에이전트 루프 없이 한 번의 제스처만 실행한다 (6.1).
+     * 루프가 같은 스크롤을 반복하거나, 지시 전에 미리 내리는 일이 없다.
+     */
+    private void handleScrollCommand(String goal, boolean bubbleShown) {
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        if (svc == null) {
+            setEq(EqualizerView.WARN);
+            setStatus(t("need_a11y"));
+            addBubble(t("need_a11y"), false);
+            return;
+        }
+        if (!running.compareAndSet(false, true)) {
+            addBubble(t("already_running"), false);
+            return;
+        }
+        boolean forward = scrollDirection(goal) > 0;
+        stopListeningOnly();
+        saveHistory(goal);
+        if (!bubbleShown) addBubble(goal, true);
+        setEq(EqualizerView.THINKING);
+        setStatus(t("running"));
+        appendLog("↕ " + goal);
+        DiagLog.log("scroll", "순수 스크롤 명령 forward=" + forward + ": " + goal);
+        new Thread(() -> {
+            boolean ok = svc.scrollOnce(forward);
+            running.set(false);
+            String msg = ok ? t(forward ? "scroll_down_done" : "scroll_up_done")
+                    : "❌ " + t("not_heard");
+            ui.post(() -> {
+                setStatus(msg);
+                if (!ttsEnabled()) setEq(ok ? EqualizerView.IDLE : EqualizerView.ERROR);
+            });
+            appendLog((ok ? "✅ " : "❌ ") + msg);
+            addBubble(msg, false);
+            speak(msg);
+            silentFails = 0;
+            if (voiceMode.get()) {
+                ui.postDelayed(() -> {
+                    if (!ttsSpeaking.get()) restartListening(300);
+                }, ttsEnabled() ? 6000 : 400);
+            }
+        }).start();
+    }
+
     private void runCommand(String goal, boolean bubbleShown) {
+        // 6.1: 순수 스크롤은 API 키 없이도 한 번만 바로 실행
+        if (isPureScrollGoal(goal)) { handleScrollCommand(goal, bubbleShown); return; }
         String apiKey = prefs.getString("api_key", "").trim();
         if (apiKey.isEmpty()) {
             setEq(EqualizerView.WARN);
@@ -3123,6 +3225,11 @@ public class MainActivity extends Activity {
         int failCount = 0;
         int invalidCount = 0;
         String lastReason = "";
+        // 6.1: 스크롤은 사용자가 명시적으로 지시한 경우에만, 명령당 한 번만.
+        // 앱 열기 등 다른 목표에서 자동으로 내리지 않는다.
+        boolean scrollAllowed = scrollDirection(goal) != 0;
+        int scrollCount = 0;
+        int blockedScrollCount = 0;
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (stopRequested.get()) {
                 appendLog("⏹ " + t("stopped"));
@@ -3138,6 +3245,26 @@ public class MainActivity extends Activity {
             String type = action.optString("action", "wait");
             String reason = action.optString("reason", "");
             appendLog("[" + step + "] " + type + (reason.isEmpty() ? "" : " - " + reason));
+            // 6.1 스크롤 가드: 지시 없는 스크롤/두 번째 스크롤은 실행하지 않는다
+            if (isScrollAction(type, action) && (!scrollAllowed || scrollCount >= 1)
+                    && !action.optBoolean("_invalid", false)) {
+                blockedScrollCount++;
+                DiagLog.log("scroll", "스크롤 차단 allowed=" + scrollAllowed
+                        + " count=" + scrollCount + " type=" + type);
+                appendLog("↕ 스크롤은 지시했을 때 한 번만 해요. 건너뜁니다.");
+                if (blockedScrollCount >= 2) {
+                    return scrollCount >= 1
+                            ? t(scrollDirection(goal) > 0
+                                    ? "scroll_down_done" : "scroll_up_done")
+                            : t("done");
+                }
+                history.append(step).append(":").append(type)
+                        .append(" (차단됨: 스크롤은 사용자가 지시했을 때 한 번만. ")
+                        .append("스크롤하지 말고 목표를 마치거나 done 해); ");
+                lastReason = reason;
+                Thread.sleep(300);
+                continue;
+            }
             // 같은 설명 말풍선을 반복해서 띄우지 않는다 (5.1)
             if (!reason.isEmpty() && !reason.equals(lastReason)
                     && !"done".equals(type) && !"fail".equals(type)) {
@@ -3198,6 +3325,7 @@ public class MainActivity extends Activity {
                 }
             }
             setStatus(t("running") + " (" + step + ")");
+            if (isScrollAction(type, action)) scrollCount++;
             boolean ok = execute(svc, type, action);
             history.append(ok ? " (성공); " : " (실패: 화면에서 찾지 못했거나 눌리지 않음); ");
             if (!ok) {

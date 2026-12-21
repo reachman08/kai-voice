@@ -137,32 +137,49 @@ public class PilotAccessibilityService extends AccessibilityService {
         return longTap(b.centerX(), b.centerY());
     }
 
-    /** 특정 요소(스크롤 영역) 안에서 스크롤 */
+    /**
+     * 한 번만 스크롤 (6.1): 화면 높이의 약 45%만 천천히 끌어
+     * 다음 영상/내용이 화면 중앙쯤 오게 한다. ACTION_SCROLL_FORWARD는
+     * 이동량이 앱마다 달라 한 번에 너무 많이 내려가므로 쓰지 않는다.
+     * 느린 드래그(600ms)라 관성으로 더 미끄러지지 않는다.
+     */
+    public boolean scrollOnce(boolean forward) {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int cx = dm.widthPixels / 2;
+        int dist = (int) (dm.heightPixels * 0.45);
+        int cy = dm.heightPixels / 2;
+        int y1 = forward ? cy + dist / 2 : cy - dist / 2;
+        int y2 = forward ? cy - dist / 2 : cy + dist / 2;
+        DiagLog.log("scroll", "scrollOnce forward=" + forward + " dist=" + dist
+                + " (" + y1 + "->" + y2 + ")");
+        return swipeCoords(cx, y1, cx, y2, 600);
+    }
+
+    /** 특정 요소(스크롤 영역) 안에서 한 번만 스크롤 (6.1) */
     public synchronized boolean scrollIndex(int idx, boolean forward) {
         AccessibilityNodeInfo node = nodeAt(idx);
-        if (node == null) return swipe(forward);
-        AccessibilityNodeInfo cur = node;
-        while (cur != null) {
-            if (cur.isScrollable()) {
-                int act = forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                        : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
-                if (cur.performAction(act)) return true;
-            }
-            cur = cur.getParent();
-        }
+        if (node == null) return scrollOnce(forward);
         Rect b = new Rect(); node.getBoundsInScreen(b);
-        return swipeCoords(b.centerX(), forward ? (int)(b.bottom - b.height()*0.2) : (int)(b.top + b.height()*0.2),
-                b.centerX(), forward ? (int)(b.top + b.height()*0.2) : (int)(b.bottom - b.height()*0.2), 350);
+        if (b.width() <= 0 || b.height() <= 0) return scrollOnce(forward);
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        // 화면 높이 45%와 영역 높이 60% 중 작은 쪽만큼만 이동
+        int dist = Math.min((int) (dm.heightPixels * 0.45), (int) (b.height() * 0.60));
+        int cy = b.centerY();
+        int y1 = forward ? cy + dist / 2 : cy - dist / 2;
+        int y2 = forward ? cy - dist / 2 : cy + dist / 2;
+        y1 = Math.max(b.top + 10, Math.min(b.bottom - 10, y1));
+        y2 = Math.max(b.top + 10, Math.min(b.bottom - 10, y2));
+        DiagLog.log("scroll", "scrollIndex idx=" + idx + " forward=" + forward
+                + " dist=" + dist + " (" + y1 + "->" + y2 + ")");
+        return swipeCoords(b.centerX(), y1, b.centerX(), y2, 600);
     }
 
     public boolean tap(int x, int y) { return gesture(x, y, x, y, 80); }
     public boolean longTap(int x, int y) { return gesture(x, y, x, y, 700); }
 
     public boolean swipe(boolean down) {
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        int cx = dm.widthPixels / 2;
-        return swipeCoords(cx, (int)(dm.heightPixels * (down ? 0.75 : 0.30)),
-                cx, (int)(dm.heightPixels * (down ? 0.30 : 0.75)), 350);
+        // 6.1: 세로 스와이프도 한 번에 화면 높이 45%만 (scrollOnce와 동일)
+        return scrollOnce(down);
     }
 
     /** 방향 스와이프: up/down/left/right (화면 비율 0~1 시작점 옵션) */
