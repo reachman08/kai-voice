@@ -308,7 +308,24 @@ public class GeminiClient {
         // 전사 단계에서 증거를 이유로 배경 대사를 명령으로 끌어내지 않는다.
         return transcribeOnce(apiKey, wav, langEnglishName,
                 strictSelectedLanguage, confirmMode, ownVoiceOnly,
-                enrolledPitch, ownerEvidence, pauseProbe);
+                enrolledPitch, ownerEvidence, pauseProbe, false);
+    }
+
+    /**
+     * 7.2 빈 전사 재시도: 주인 목소리 증거와 충분한 발화가 있는데
+     * 첫 전사가 비어 있으면, 같은 녹음을 더 강하게 한 번 더 전사한다.
+     * 애매하다는 이유만으로 [NO_SPEECH]로 버리지 말고 들린 말을
+     * 그대로 적게 한다. 단, 없는 명령을 지어내지는 않는다.
+     */
+    public static String transcribeStrongRetry(String apiKey, byte[] wav,
+                                    String langEnglishName,
+                                    boolean strictSelectedLanguage,
+                                    boolean confirmMode,
+                                    boolean ownVoiceOnly,
+                                    float enrolledPitch) throws Exception {
+        return transcribeOnce(apiKey, wav, langEnglishName,
+                strictSelectedLanguage, confirmMode, ownVoiceOnly,
+                enrolledPitch, true, false, true);
     }
 
     private static String transcribeOnce(String apiKey, byte[] wav,
@@ -318,7 +335,8 @@ public class GeminiClient {
                                          boolean ownVoiceOnly,
                                          float enrolledPitch,
                                          boolean forceOwner,
-                                         boolean pauseProbe) throws Exception {
+                                         boolean pauseProbe,
+                                         boolean strongRetry) throws Exception {
         String langRule = strictSelectedLanguage
             ? "사용자는 " + langEnglishName + "로 말했어. 전사는 반드시 "
                 + langEnglishName + "로만 써. 다른 언어로 번역하지 마. "
@@ -371,6 +389,15 @@ public class GeminiClient {
             + "- 결제·삭제·전송 같은 중요한 단어는 실제로 들릴 때만 써. 지어내지 마.\n"
             + "- 말소리가 없거나, 잡음뿐이거나, 지시로 볼 수 없으면 "
             + "정확히 [NO_SPEECH] 라고만 답해.\n"
+            + (strongRetry
+                ? "- 재전사 지시: 주인 목소리 증거가 있고 발화 길이가 "
+                    + "충분한데 첫 전사가 비어 있었어. 애매하다는 이유만으로 "
+                    + "[NO_SPEECH]라고 하지 말고, 가장 가깝고 또렷한 목소리가 "
+                    + "말한 내용을 들린 그대로 한 줄로 전사해. 짧은 지시"
+                    + "(아래로, 일시정지, 열어줘 등)도 놓치지 마. 정말로 "
+                    + "말소리가 없거나 배경 소리뿐일 때만 [NO_SPEECH]야. "
+                    + "들리지 않은 단어를 지어내지는 마.\n"
+                : "")
             + (confirmMode
                 ? "- 지금은 예/아니오 대답을 듣는 중이야. 들린 대답 한 줄만 전사해.\n"
                 : "- 사용자가 말하지 않은 동작을 추가하거나 명령을 바꾸지 마.\n");

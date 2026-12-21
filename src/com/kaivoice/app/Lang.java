@@ -693,6 +693,10 @@ public class Lang {
         put("ko","battery_btn","🔋 배터리 최적화 제외하기");
         put("ko","battery_desc","삼성폰은 절전 정책으로 배경 앱을 죽여서, 다른 앱에서 듣기가 끊길 수 있어요. 위 버튼에서 허용해 주세요. 그래도 끊기면 설정 > 배터리 > 백그라운드 사용 제한에서 KaiVoice를 '제한 없음'으로 해주세요.");
         put("ko","a11y_not_bound","⚠️ 접근성은 켜져 있는데 서비스가 아직 안 붙었어요. 접근성 설정에서 KaiVoice를 껐다가 다시 켜주세요.");
+        put("ko","empty_transcript","🗣 목소리는 들렸는데 말을 못 알아들었어요. 같은 녹음으로 다시 들어봐도 비어 있었어요. 조금 더 가까이에서 한 번 더 말씀해 주세요.");
+        put("ko","battery_bubble","🔋 배터리 최적화 제외가 꺼져 있어요. 삼성 절전이 KaiVoice를 죽이면 다른 앱에서 듣기가 끊길 수 있어요. KaiVoice 앱 아래쪽 진단 카드에서 '배터리 최적화 제외하기'를 눌러 허용해 주세요.");
+        put("ko","center_video_opened","▶ 화면 가운데 영상을 눌러 열었어요.");
+        put("ko","center_video_played","▶ 화면 가운데 영상을 눌러 재생했어요.");
         put("en","diag_title","🩺 Diagnostics · Battery saver (5.4)");
         put("en","diag_desc","Records where things get stuck, in time order. Copy it and send it to Kai to get fixes based on the log. Your full API key is never recorded.");
         put("en","diag_copy","📋 Copy diagnostic log");
@@ -706,6 +710,18 @@ public class Lang {
         put("en","battery_btn","🔋 Exempt from battery optimization");
         put("en","battery_desc","Samsung battery saver can kill background listening. Allow the exemption above; if it still stops, set KaiVoice to 'Unrestricted' in Settings > Battery > Background usage limits.");
         put("en","a11y_not_bound","⚠️ Accessibility is on but the service is not bound yet. Turn KaiVoice off and on again in accessibility settings.");
+        put("en","empty_transcript","🗣 I heard your voice but could not make out the words, even after re-listening to the same recording. Please say it once more, a little closer.");
+        put("en","battery_bubble","🔋 Battery optimization exemption is off. Battery saver may kill KaiVoice and cut off listening in other apps. Please allow it from the diagnostics card in KaiVoice.");
+        put("en","center_video_opened","▶ Tapped the video in the center of the screen to open it.");
+        put("en","center_video_played","▶ Tapped the video in the center of the screen and played it.");
+        put("ja","empty_transcript","🗣 声は聞こえましたが言葉が聞き取れませんでした。同じ録音をもう一度聞いても空でした。もう少し近づいて言ってください。");
+        put("ja","battery_bubble","🔋 バッテリー最適化の除外がオフです。節電でKaiVoiceが止まると他のアプリで聞き取りが切れることがあります。KaiVoiceの診断カードから許可してください。");
+        put("ja","center_video_opened","▶ 画面中央の動画をタップして開きました。");
+        put("ja","center_video_played","▶ 画面中央の動画をタップして再生しました。");
+        put("my","empty_transcript","🗣 အသံကြားရပေမယ့် စကားကို နားမလည်နိုင်ပါ။ တူညီသောအသံဖမ်းကို ထပ်နားထောင်သော်လည်း ဗလာဖြစ်နေသည်။ နည်းနည်းနီးနီး ထပ်ပြောပါ။");
+        put("my","battery_bubble","🔋 Battery optimization exemption ပိတ်ထားသည်။ ဘက်ထရီချွေတာမှုက KaiVoice ကို ရပ်လိုက်လျှင် အခြား app များတွင် နားထောင်ခြင်း ပြတ်နိုင်သည်။ KaiVoice diagnostics card မှ ခွင့်ပြုပါ။");
+        put("my","center_video_opened","▶ မျက်နှာပြင်အလယ်ရှိ ဗီဒီယိုကို နှိပ်၍ ဖွင့်ပြီးပါပြီ။");
+        put("my","center_video_played","▶ မျက်နှာပြင်အလယ်ရှိ ဗီဒီယိုကို နှိပ်၍ ဖွင့်ပြီးပါပြီ။");
 
         // 6.0: 직접 녹음 + Gemini 오디오 전사
         put("ko","gemini_audio","🎙 직접 녹음해서 Gemini로 알아듣기 (권장)");

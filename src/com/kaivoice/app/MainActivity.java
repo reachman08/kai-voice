@@ -2282,6 +2282,13 @@ public class MainActivity extends Activity {
         setEq(EqualizerView.LISTENING);   // 초록색으로 시작 (5.3)
         setStatus(t("popup_on"));
         startKeepAliveSafely();   // 다른 앱으로 나가도 듣기 유지 (5.3)
+        // 7.2: batteryExempt=false면 절전이 듣기를 죽일 수 있어 한 번만 안내
+        if (!batteryExempt()
+                && !prefs.getBoolean("battery_bubble_shown_72", false)) {
+            prefs.edit().putBoolean("battery_bubble_shown_72", true).apply();
+            DiagLog.log("battery", "최적화 제외 꺼짐 안내 말풍선 표시");
+            addBubble(t("battery_bubble"), false);
+        }
         restartListening(300);
     }
 
@@ -3012,12 +3019,29 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String text = null;
             String errorMsg = null;
+            boolean emptyRetried = false;
             try {
                 text = GeminiClient.transcribe(apiKey, wav,
                         Lang.englishNameFor(langTag()),
                         Lang.isExplicit(langTag()), confirming,
                         ownVoiceOnly(), enrolledPitch(), r.ownerEvidence,
                         pauseProbe);
+                // 7.2: 주인 목소리 증거 있고 발화가 충분한데 전사가
+                // 비면, 같은 녹음으로 한 번 더 강하게 전사한다.
+                if ((text == null || text.trim().isEmpty())
+                        && !pauseProbe && r.ownerEvidence
+                        && r.speechMs >= 400) {
+                    emptyRetried = true;
+                    DiagLog.log("rec", "빈 전사 재시도 speechMs=" + r.speechMs
+                            + " maxRms=" + String.format(Locale.US, "%.4f", r.maxRms)
+                            + " evidenceReason=" + r.evidenceReason);
+                    text = GeminiClient.transcribeStrongRetry(apiKey, wav,
+                            Lang.englishNameFor(langTag()),
+                            Lang.isExplicit(langTag()), confirming,
+                            ownVoiceOnly(), enrolledPitch());
+                    DiagLog.log("rec", "빈 전사 재시도 결과 text="
+                            + (text == null ? "(null)" : text));
+                }
             } catch (Exception e) {
                 errorMsg = e.getMessage() != null ? e.getMessage() : t("recog_error");
             }
@@ -3070,13 +3094,21 @@ public class MainActivity extends Activity {
                 boolean mediaPlaying = pauseProbe
                         || (guardMedia() && otherMediaPlaying());
                 setEq(mediaPlaying ? EqualizerView.IDLE : EqualizerView.WARN);
-                setStatus(t("not_heard"));
+                // 7.2: 재시도까지 비면 이유를 분명히 표시한다.
+                String emptyMsg = emptyRetried
+                        ? t("empty_transcript") : t("not_heard");
+                setStatus(emptyMsg);
                 long nowMs = System.currentTimeMillis();
-                if (!mediaPlaying && nowMs - lastNotHeardBubbleAt > 15000) {
+                if (emptyRetried) {
+                    lastNotHeardBubbleAt = nowMs;
+                    addBubble(emptyMsg, false);
+                    DiagLog.log("rec", "빈 전사 최종: 재시도해도 비어 있음 speechMs="
+                            + r.speechMs + " evidenceReason=" + r.evidenceReason);
+                } else if (!mediaPlaying && nowMs - lastNotHeardBubbleAt > 15000) {
                     lastNotHeardBubbleAt = nowMs;
                     addBubble(t("not_heard"), false);
                 }
-                appendLog("🗣 " + t("not_heard"));
+                appendLog("🗣 " + emptyMsg);
                 if (confirmLatch != null) restartListeningForConfirm();
                 else restartListening(800);
                 return;
@@ -3666,7 +3698,88 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    /** 7.2: 유튜브에서 "지금 보이는 화면 열어줘/재생해줘"인지 */
+    private boolean isCenterVideoGoal(String goal) {
+        if (goal == null || !youtubeForeground()) return false;
+        String compact = goal.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", "");
+        boolean target = containsAnyLower(compact,
+                "지금보이는화면", "지금화면", "현재화면", "보이는화면",
+                "이화면", "이영상", "가운데영상", "화면가운데",
+                "currentvideo", "thisvideo", "centervideo");
+        if (!target) return false;
+        if (containsAnyLower(compact, "어때", "보고답", "설명해", "분석해")) {
+            return false;   // 비전 질문은 기존 경로
+        }
+        return containsAnyLower(compact,
+                "열어", "재생", "틀어", "눌러", "클릭", "켜줘",
+                "open", "play", "tap");
+    }
+
+    /**
+     * 7.2: 유튜브 화면 가운데 영상을 직접 눌러 연다. 에이전트가
+     * "이미 열려 있다"며 아무것도 안 하는 일을 막는다.
+     * 재생 지시면 클릭 후 재생, 열기만이면 일시정지 상태로 둔다.
+     */
+    private boolean handleCenterVideoGoal(String goal) {
+        if (!isCenterVideoGoal(goal)) return false;
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        if (svc == null) return false;
+        if (!running.compareAndSet(false, true)) {
+            addBubble(t("already_running"), false);
+            restartListening(1500);
+            return true;
+        }
+        boolean play = hasPlayInstruction(goal)
+                || goal.replaceAll("[\\s\\p{Punct}]+", "").contains("재생");
+        stopListeningOnly();
+        saveHistory(goal);
+        showHeardBubbleOnce(goal);
+        setEq(EqualizerView.THINKING);
+        setStatus(t("running"));
+        appendLog("▶ " + goal);
+        DiagLog.log("media", "가운데 영상 로컬 처리 play=" + play + " goal=" + goal);
+        if (play) {
+            clearYouTubePausedHold("centerVideoPlay");
+            mediaSuppressAutoResume = true;
+        } else {
+            mediaSuppressAutoResume = true;
+            startYouTubePausedHold("centerVideoOpen", 120000, false);
+        }
+        new Thread(() -> {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int cx = dm.widthPixels / 2;
+            int cy = (int) (dm.heightPixels * 0.45f);
+            boolean ok = svc.tap(cx, cy);
+            DiagLog.log("media", "가운데 영상 클릭 ok=" + ok
+                    + " x=" + cx + " y=" + cy);
+            if (ok && play) {
+                try { Thread.sleep(900); } catch (InterruptedException ignored) { }
+                MediaControl.send(this, MediaControl.PLAY);
+            }
+            running.set(false);
+            String msg = ok ? t(play ? "center_video_played"
+                    : "center_video_opened") : t("not_heard");
+            ui.post(() -> {
+                setStatus(msg);
+                if (!ttsEnabled()) {
+                    setEq(ok ? EqualizerView.IDLE : EqualizerView.ERROR);
+                }
+            });
+            appendLog((ok ? "✅ " : "❌ ") + msg);
+            addBubble(msg, false);
+            finishListenMedia("centerVideoDone");
+            speak(msg);
+            silentFails = 0;
+            if (voiceMode.get() && !listeningHalted()) {
+                restartListening(ttsEnabled() ? 1500 : 300);
+            }
+        }).start();
+        return true;
+    }
+
     private void dispatchCommand(String text) {
+        if (handleCenterVideoGoal(text)) return;
         if (isDuplicateCommand(text)) return;
         boolean ready = !prefs.getString("api_key", "").trim().isEmpty()
                 && PilotAccessibilityService.instance != null;
@@ -4534,6 +4647,8 @@ public class MainActivity extends Activity {
         if (suppressYouTubeHomeOnce) {
             suppressYouTubeHomeOnce = false;
         } else if (handleYouTubeHomeGoal(goal)) return;
+        // 7.2: 확인/글자 경로로 와도 가운데 영상은 로컬로 연다.
+        if (handleCenterVideoGoal(goal)) return;
         // 6.6: 사진/화면 비전과 감성 편집은 접근성 루프보다 먼저 처리한다.
         // 사진 분석은 접근성이 없어도 되고, 화면 캡처만 접근성이 필요하다.
         if (handleVisionGoal(goal, bubbleShown)) return;
