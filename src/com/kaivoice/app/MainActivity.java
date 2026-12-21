@@ -210,6 +210,8 @@ public class MainActivity extends Activity {
     // 덕킹/일시정지 수준으로 낮추고, 명령 처리 후 반환해 재생을 되돌린다.
     private android.media.AudioFocusRequest listenFocusRequest;
     private final AtomicBoolean listenDucking = new AtomicBoolean(false);
+    private volatile long listenDuckAt = 0;      // 6.4: 덕킹 요청 시각
+    private volatile String listenDuckReason = ""; // 6.4: 덕킹 이유
     private volatile boolean heardViaGemini = false;
     private static boolean crashLoggerInstalled = false;
 
@@ -1733,9 +1735,20 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
-    /** 6.2: 근접 음성이 잡힌 순간 영상 소리를 낮춘다 (덕킹/일시정지) */
+    /** 근접 음성이 잡힌 순간 영상 소리를 낮춘다 (덕킹/일시정지) */
     private void requestListenDuck() {
+        requestListenDuck("speechOnset");
+    }
+
+    /**
+     * 6.4: 듣기 시작 시점에 미디어가 재생 중이면 즉시 덕킹한다.
+     * 예전에는 근접 음성 onset 뒤에만 덕킹해서, 영상 소리 때문에
+     * onset 자체가 잡히지 않으면 "일시정지"를 말해도 시작되지 않았다.
+     */
+    private void requestListenDuck(String reason) {
         if (audioManager == null || listenDucking.get()) return;
+        listenDuckAt = System.currentTimeMillis();
+        listenDuckReason = reason;
         try {
             int res;
             if (Build.VERSION.SDK_INT >= 26) {
@@ -1757,8 +1770,11 @@ public class MainActivity extends Activity {
             }
             boolean granted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
             listenDucking.set(granted);
-            DiagLog.log("audio", "덕킹 요청 granted=" + granted
-                    + " mediaPlaying=" + otherMediaPlaying());
+            DiagLog.log("audio", "덕킹 요청 reason=" + reason
+                    + " granted=" + granted
+                    + " mediaPlaying=" + otherMediaPlaying()
+                    + " sinceListenStartMs=" + (lastListenStartAt > 0
+                            ? listenDuckAt - lastListenStartAt : -1));
         } catch (Exception e) {
             DiagLog.log("audio", "덕킹 요청 실패: " + e.getMessage());
         }
@@ -1773,7 +1789,10 @@ public class MainActivity extends Activity {
             } else {
                 audioManager.abandonAudioFocus(null);
             }
-            DiagLog.log("audio", "덕킹 반환 reason=" + reason);
+            DiagLog.log("audio", "덕킹 반환 reason=" + reason
+                    + " duckReason=" + listenDuckReason
+                    + " heldMs=" + (listenDuckAt > 0
+                            ? System.currentTimeMillis() - listenDuckAt : -1));
         } catch (Exception ignored) { }
     }
 
@@ -2216,8 +2235,8 @@ public class MainActivity extends Activity {
             doVoiceGate();                  // 내 목소리 확인 관문 (구 방식)
             return;
         }
-        // 6.3: 폴백 인식기에서도 다른 소리가 나면 덕킹해 내 목소리에 집중한다.
-        if (ownVoiceOnly() && otherMediaPlaying()) requestListenDuck();
+        // 6.4: 폴백 인식기도 듣기 시작 시점에 미디어를 즉시 덕킹한다.
+        if (otherMediaPlaying()) requestListenDuck("listenStart-recognizer");
         if (recognizer == null) {
             recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(new RecognitionListener() {
@@ -2331,7 +2350,19 @@ public class MainActivity extends Activity {
                     onSilentFail();
                 }
                 @Override public void onResults(Bundle results) {
-                    abandonListenDuck("recognizerResults");
+                    // 미디어 명령이면 키 전송 뒤에 반환한다 (재생 복귀 경합 방지, 6.4)
+                    ArrayList<String> earlyTexts = results.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION);
+                    boolean earlyMedia = false;
+                    if (earlyTexts != null) {
+                        for (String tx : earlyTexts) {
+                            if (MediaControl.parse(tx) != MediaControl.NONE) {
+                                earlyMedia = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!earlyMedia) abandonListenDuck("recognizerResults");
                     noteVoiceActivity("results", sessionMaxRms);
                     noteMicSessionEnd("results");
                     busyFails = 0;
@@ -2508,10 +2539,17 @@ public class MainActivity extends Activity {
         recorderStop.set(false);
         lastListenStartAt = System.currentTimeMillis();
         asrRestartCount++;
+        // 6.4 핵심: 미디어 재생 중이면 onset을 기다리지 않고 듣기 시작
+        // 시점에 즉시 덕킹해, 낮아진 영상 소리 위에서 사용자 목소리를 잡는다.
+        boolean mediaPlayingAtStart = otherMediaPlaying();
+        if (mediaPlayingAtStart) requestListenDuck("listenStart-mediaPlaying");
+        final boolean duckedAtStart = listenDucking.get();
         DiagLog.log("rec", "listenOnceGemini #" + asrRestartCount
                 + " lang=" + Lang.effectiveTag(langTag())
                 + " fg=" + foreground.get() + " confirm=" + confirming
-                + " mediaPlaying=" + otherMediaPlaying()
+                + " mediaPlaying=" + mediaPlayingAtStart
+                + " duckedAtStart=" + duckedAtStart
+                + " duckReason=" + listenDuckReason
                 + " ownVoiceOnly=" + ownVoiceOnly()
                 + " enrolledPitch=" + Math.round(enrolledPitch())
                 + " 무음연속=" + silentFails);
@@ -2536,8 +2574,8 @@ public class MainActivity extends Activity {
                         }
                         setEqLevel01(level, rms);
                     },
-                    this::requestListenDuck,   // 근접 음성 순간 다른 소리 덕킹
-                    ownVoiceOnly());
+                    () -> requestListenDuck("speechOnset"),
+                    ownVoiceOnly(), duckedAtStart);
             listening.set(false);
             asrSessionActive.set(false);
             handleRecordedUtterance(apiKey, r, confirming);
@@ -2553,7 +2591,13 @@ public class MainActivity extends Activity {
                 + " pitch=" + Math.round(r.pitch)
                 + " baseline=" + String.format(Locale.US, "%.4f", r.baselineRms)
                 + " onsetRms=" + String.format(Locale.US, "%.4f", r.onsetRms)
+                + " onsetDetected=" + r.onsetDetected
+                + " onsetWaitMs=" + r.onsetWaitMs
+                + " mediaDuckedAtStart=" + r.mediaDuckedAtStart
                 + " ducking=" + listenDucking.get()
+                + " duckReason=" + listenDuckReason
+                + " duckHeldMs=" + (listenDuckAt > 0
+                        ? System.currentTimeMillis() - listenDuckAt : -1)
                 + " confirm=" + confirming);
         if (r.error == GeminiRecorder.STOPPED) {
             abandonListenDuck("stopped");
@@ -2718,7 +2762,16 @@ public class MainActivity extends Activity {
             ArrayList<String> texts = new ArrayList<>();
             texts.add(heard);
             heardViaGemini = true;   // 6.2: 영상 중에도 명령 실행 허용 표시
-            abandonListenDuck("command");   // 명령 처리 시작, 영상 재생 복귀
+            int immediateMedia = MediaControl.parse(heard);
+            if (immediateMedia != MediaControl.NONE) {
+                // 6.4: 일시정지/재생/다음은 전사에서 즉시 로컬 실행한다.
+                // 덕킹은 미디어 키를 보낸 뒤 handleMediaCommand에서 반환해,
+                // 포커스 반환으로 영상이 먼저 되살아나는 경합을 막는다.
+                DiagLog.log("media", "전사 즉시 로컬 실행 cmd=" + immediateMedia
+                        + " text=" + heard + " ducking=" + listenDucking.get());
+            } else {
+                abandonListenDuck("command");   // 명령 처리 시작, 영상 재생 복귀
+            }
             ui.post(() -> handleHeardCandidates(texts, null));
         }).start();
     }
@@ -3133,7 +3186,10 @@ public class MainActivity extends Activity {
             case MediaControl.PLAY:
                 if (goal.contains("유튜브") || goal.toLowerCase(Locale.ROOT).contains("youtube")) {
                     openApp("YouTube");
-                    ui.postDelayed(() -> MediaControl.send(this, MediaControl.PLAY), 2500);
+                    ui.postDelayed(() -> {
+                        MediaControl.send(this, MediaControl.PLAY);
+                        abandonListenDuck("mediaPlaySent");
+                    }, 2500);
                     msg = "유튜브를 열고 재생할게요.";
                 } else { MediaControl.send(this, cmd); msg = "재생할게요."; }
                 break;
@@ -3149,6 +3205,12 @@ public class MainActivity extends Activity {
                 break;
             default: msg = t("done"); break;
         }
+        if (cmd != MediaControl.PLAY
+                || !(goal.contains("유튜브")
+                        || goal.toLowerCase(Locale.ROOT).contains("youtube"))) {
+            abandonListenDuck("mediaCommandSent");
+        }
+        DiagLog.log("media", "로컬 미디어 실행 cmd=" + cmd + " goal=" + goal);
         appendLog("🎵 " + msg);
         setStatus(msg);
         addBubble(msg, false);
