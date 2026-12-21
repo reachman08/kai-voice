@@ -418,6 +418,9 @@ public class MainActivity extends Activity {
         Button enrollBtn = primaryButton(t("voice_enroll"), BLUE);
         enrollBtn.setOnClickListener(v -> enrollVoice());
         guardCard.addView(enrollBtn);
+        Button testVoiceBtn = primaryButton(t("voice_test"), GREEN);
+        testVoiceBtn.setOnClickListener(v -> testVoice());
+        guardCard.addView(testVoiceBtn);
         Button deleteVoiceBtn = primaryButton(t("voice_delete"), SUB);
         deleteVoiceBtn.setOnClickListener(v -> {
             prefs.edit().remove("voice_pitch").putBoolean("guard_voice", false).apply();
@@ -621,42 +624,155 @@ public class MainActivity extends Activity {
     private void refreshVoiceStatus() {
         if (voiceStatusView == null) return;
         boolean enrolled = enrolledPitch() > 0;
-        voiceStatusView.setText(enrolled ? t("voice_enrolled") : t("voice_not_enrolled"));
+        voiceStatusView.setText(enrolled
+                ? String.format(Locale.getDefault(), t("voice_pitch_info"), Math.round(enrolledPitch()))
+                : t("voice_not_enrolled"));
         voiceStatusView.setTextColor(enrolled ? GREEN : SUB);
     }
 
-    /** 내 목소리 등록: 3초 녹음해 음높이 저장 */
+    /** 내 목소리 등록: 5초 녹음해 음높이 저장. 실패하면 이유를 알려주고 다시 시도할 수 있다. */
     private void enrollVoice() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
+            toast(t("voice_fail_perm"));
+            addBubble(t("voice_fail_perm"), false);
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle(t("voice_enroll"))
                 .setMessage(t("voice_enroll_msg"))
-                .setPositiveButton("OK", (d, w) -> {
+                .setPositiveButton(t("voice_enroll_start"), (d, w) -> recordVoiceForEnroll(1))
+                .setNegativeButton(t("no"), null)
+                .show();
+    }
+
+    /** 등록 녹음 한 번. 실패하면 자동으로 한 번 더 기회를 주고, 그래도 안 되면 이유+다시 시도 버튼. */
+    private void recordVoiceForEnroll(int attempt) {
+        boolean wasVoice = voiceMode.get();
+        voiceMode.set(false);
+        stopListeningOnly();
+        gateStop.set(false);
+        final int seconds = 5;
+        final long startedAt = System.currentTimeMillis();
+        // 남은 시간과 실시간 음량 막대를 화면에 보여준다 (목소리가 잡히는지 눈으로 확인)
+        Runnable ticker = new Runnable() {
+            @Override public void run() {
+                long leftMs = seconds * 1000L - (System.currentTimeMillis() - startedAt);
+                if (leftMs < 0) return;
+                int bars = Math.min(10, Math.round(VoicePrint.lastLevel * 120));
+                StringBuilder bar = new StringBuilder();
+                for (int i = 0; i < 10; i++) bar.append(i < bars ? "█" : "░");
+                setStatus(String.format(Locale.getDefault(), t("voice_enroll_rec"),
+                        (int) Math.ceil(leftMs / 1000.0)) + "\n🔊 " + bar);
+                ui.postDelayed(this, 200);
+            }
+        };
+        ui.post(ticker);
+        new Thread(() -> {
+            VoicePrint.Result r = VoicePrint.record(seconds, gateStop);
+            ui.removeCallbacks(ticker);
+            ui.post(() -> {
+                if (r.error == VoicePrint.OK && r.pitch > 0) {
+                    prefs.edit().putFloat("voice_pitch", r.pitch).apply();
+                    refreshVoiceStatus();
+                    String msg = t("voice_enroll_done") + " ("
+                            + String.format(Locale.getDefault(), t("voice_pitch_info"),
+                                    Math.round(r.pitch)) + ")";
+                    toast(msg);
+                    addBubble(msg, false);
+                    setStatus(msg);
+                    if (wasVoice) ui.postDelayed(this::startVoiceMode, 1500);
+                } else if (attempt < 2) {
+                    // 한 번 더 자동으로 기회 주기 (조금 더 크게 말하라고 안내)
+                    String msg = voiceFailMessage(r) + "\n" + t("voice_enroll_msg");
+                    addBubble(msg, false);
+                    setStatus(msg);
+                    ui.postDelayed(() -> recordVoiceForEnroll(attempt + 1), 2500);
+                } else {
+                    String msg = voiceFailMessage(r);
+                    toast(msg);
+                    addBubble(msg, false);
+                    setStatus(msg);
+                    new AlertDialog.Builder(this)
+                            .setTitle(t("voice_enroll"))
+                            .setMessage(msg)
+                            .setPositiveButton(t("voice_enroll_retry"),
+                                    (d, w) -> recordVoiceForEnroll(1))
+                            .setNegativeButton(t("no"), (d, w) -> {
+                                if (wasVoice) startVoiceMode();
+                            })
+                            .show();
+                }
+            });
+        }).start();
+    }
+
+    /** 실패 이유를 쉬운 말로 */
+    private String voiceFailMessage(VoicePrint.Result r) {
+        switch (r.error) {
+            case VoicePrint.TOO_QUIET: return t("voice_fail_quiet");
+            case VoicePrint.NO_PITCH: return t("voice_fail_nopitch");
+            case VoicePrint.MIC_ERROR: return t("voice_fail_mic");
+            default: return t("voice_enroll_fail");
+        }
+    }
+
+    /** 등록 후 확인 테스트: 지금 목소리가 등록한 목소리와 같은지 비교해 보여준다 */
+    private void testVoice() {
+        if (enrolledPitch() <= 0) {
+            toast(t("voice_not_enrolled"));
+            addBubble(t("voice_not_enrolled"), false);
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            toast(t("voice_fail_perm"));
+            addBubble(t("voice_fail_perm"), false);
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(t("voice_test"))
+                .setMessage(t("voice_test_msg"))
+                .setPositiveButton(t("voice_enroll_start"), (d, w) -> {
                     boolean wasVoice = voiceMode.get();
                     voiceMode.set(false);
                     stopListeningOnly();
-                    setStatus(t("voice_gate"));
-                    beep(true);
                     gateStop.set(false);
+                    final int seconds = 5;
+                    final long startedAt = System.currentTimeMillis();
+                    Runnable ticker = new Runnable() {
+                        @Override public void run() {
+                            long leftMs = seconds * 1000L
+                                    - (System.currentTimeMillis() - startedAt);
+                            if (leftMs < 0) return;
+                            int bars = Math.min(10, Math.round(VoicePrint.lastLevel * 120));
+                            StringBuilder bar = new StringBuilder();
+                            for (int i = 0; i < 10; i++) bar.append(i < bars ? "█" : "░");
+                            setStatus(String.format(Locale.getDefault(), t("voice_enroll_rec"),
+                                    (int) Math.ceil(leftMs / 1000.0)) + "\n🔊 " + bar);
+                            ui.postDelayed(this, 200);
+                        }
+                    };
+                    ui.post(ticker);
                     new Thread(() -> {
-                        float pitch = VoicePrint.recordPitch(3, gateStop);
+                        VoicePrint.Result r = VoicePrint.record(seconds, gateStop);
+                        ui.removeCallbacks(ticker);
                         ui.post(() -> {
-                            if (pitch > 0) {
-                                prefs.edit().putFloat("voice_pitch", pitch).apply();
-                                refreshVoiceStatus();
-                                toast(t("voice_enroll_done"));
-                                addBubble(t("voice_enroll_done"), false);
-                                speak(t("voice_enroll_done"));
+                            String msg;
+                            if (r.error == VoicePrint.OK && r.pitch > 0) {
+                                boolean same = VoicePrint.matches(enrolledPitch(), r.pitch);
+                                msg = String.format(Locale.getDefault(),
+                                        t(same ? "voice_test_ok" : "voice_test_diff"),
+                                        Math.round(enrolledPitch()), Math.round(r.pitch));
                             } else {
-                                toast(t("voice_enroll_fail"));
-                                addBubble(t("voice_enroll_fail"), false);
-                                speak(t("voice_enroll_fail"));
+                                msg = voiceFailMessage(r);
                             }
-                            if (wasVoice) ui.postDelayed(this::startVoiceMode, 1500);
+                            toast(msg);
+                            addBubble(msg, false);
+                            setStatus(msg);
+                            if (wasVoice) ui.postDelayed(this::startVoiceMode, 2000);
                         });
                     }).start();
                 })
@@ -954,7 +1070,7 @@ public class MainActivity extends Activity {
         });
         beep(true);
         new Thread(() -> {
-            float pitch = VoicePrint.recordPitch(3, gateStop);
+            float pitch = VoicePrint.record(5, gateStop).pitch;
             gateRecording.set(false);
             if (!voiceMode.get() || running.get()) return;
             if (pitch <= 0) {
