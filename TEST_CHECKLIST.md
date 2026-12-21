@@ -89,3 +89,11 @@ plainly what is unverified — do not send silently.
       loop also caps back/home at once per goal.
 - [ ] Search still works for explicit "○○ 검색해줘" and pure noun
       phrases ("로또 1등 후기") with no control words.
+
+## 8.0 additions (cursor size request, 2026-12-22 01:00 JST)
+- [ ] Cursor arrow, click pulse, shadow, and overlay window are all
+      scaled to ~70% of the 7.8 size (SCALE=0.7, TIP 10dp→7dp,
+      window 56dp→39dp); tip still lands exactly on the click point
+      (service window placement uses the same TIP_DP).
+- [ ] Cursor movement/click behaviour unchanged from 7.8; no other
+      logic touched in this version.

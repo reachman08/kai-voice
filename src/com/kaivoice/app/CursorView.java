@@ -11,10 +11,15 @@ import android.view.View;
  * 7.8: 화면 위를 움직이는 커서 (마우스 화살표 + 클릭 파동).
  * 화살표 끝(tip)이 실제 클릭 좌표에 닿도록 그린다.
  * tip 오프셋은 PilotAccessibilityService가 창 위치 계산에 쓴다.
+ * 8.0: 사용자 요청으로 커서 전체를 약 30% 축소 (SCALE 0.7).
  */
 public class CursorView extends View {
-    /** 화살표 끝이 뷰 왼쪽 위에서 떨어진 거리(dp) */
-    static final float TIP_DP = 10f;
+    /** 7.8 대비 축소 비율 */
+    static final float SCALE = 0.7f;
+    /** 화살표 끝이 뷰 왼쪽 위에서 떨어진 거리(dp) — 10dp * 0.7 */
+    static final float TIP_DP = 7f;
+    /** 오버레이 창 한 변(dp) — 56dp * 0.7 ≈ 39dp */
+    static final float SIZE_DP = 39f;
     private final float density;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -37,7 +42,8 @@ public class CursorView extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }
 
-    private float dp(float v) { return v * density; }
+    /** 7.8 기준 dp 값을 SCALE만큼 축소해 그린다 (tip 오프셋은 제외). */
+    private float dp(float v) { return v * density * SCALE; }
 
     void setPulse(float p) {
         pulse = p;
@@ -47,7 +53,7 @@ public class CursorView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        float tip = dp(TIP_DP);
+        float tip = TIP_DP * density;   // 서비스의 창 위치 계산과 일치
         // 클릭 파동: tip 중심에서 퍼지는 원
         if (pulse >= 0f && pulse <= 1f) {
             ring.setStrokeWidth(dp(2.5f) * (1f - pulse * 0.6f));

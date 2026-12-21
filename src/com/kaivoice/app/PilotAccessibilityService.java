@@ -91,7 +91,7 @@ public class PilotAccessibilityService extends AccessibilityService {
             }
             if (cursorView == null) {
                 cursorView = new CursorView(this);
-                int size = (int) (56 * cursorDensity());
+                int size = (int) (CursorView.SIZE_DP * cursorDensity());
                 cursorLp = new WindowManager.LayoutParams(
                         size, size,
                         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
