@@ -95,7 +95,11 @@ public class MainActivity extends Activity {
 
     private boolean guardMedia() { return prefs.getBoolean("guard_media", true); }
     private boolean guardNoise() { return prefs.getBoolean("guard_noise", true); }
-    private boolean guardConfirm() { return prefs.getBoolean("guard_confirm", true); }
+    private boolean guardConfirm() { return prefs.getBoolean("guard_confirm", false); }
+    private boolean guardRisky() { return prefs.getBoolean("guard_risky", false); }
+    private boolean ttsEnabled() { return prefs.getBoolean("tts_enabled", false); }
+    private boolean beepEnabled() { return prefs.getBoolean("beep_enabled", false); }
+    private boolean floatingCircle() { return prefs.getBoolean("floating_circle", true); }
     private boolean guardVoice() { return prefs.getBoolean("guard_voice", false); }
     private boolean screenOffListen() { return prefs.getBoolean("screen_off_listen", false); }
     private boolean mediaListen() { return prefs.getBoolean("media_listen", true); }
@@ -120,6 +124,18 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("kaivoice", MODE_PRIVATE);
+        // 4.2 기본값: 확인 없이 바로 실행, 음성 대답/삐 소리 끔, 동그라미 팝업 켬.
+        // 기존 사용자도 한 번만 새 기본값으로 바꾸고, 이후에는 설정에서 자유롭게 켤 수 있다.
+        if (!prefs.getBoolean("v42_defaults", false)) {
+            prefs.edit()
+                    .putBoolean("guard_confirm", false)
+                    .putBoolean("guard_risky", false)
+                    .putBoolean("tts_enabled", false)
+                    .putBoolean("beep_enabled", false)
+                    .putBoolean("floating_circle", true)
+                    .putBoolean("v42_defaults", true)
+                    .apply();
+        }
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 60);
         ui.postDelayed(mediaPoll, 1000);
@@ -134,12 +150,15 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshA11yStatus();
+        BubbleService.hideCircle(this);   // 앱 화면에서는 동그라미를 숨김 (다른 앱 위에서만 표시)
         // 앱을 열면 자동으로 듣기 시작 (음성 전용)
         if (!running.get() && confirmLatch == null) startVoiceMode();
     }
 
     @Override
     protected void onPause() {
+        // 다른 앱 위에 작은 동그라미 팝업 표시 (권한이 있을 때만)
+        if (floatingCircle()) BubbleService.showCircle(this);
         // 다른 앱을 조작하러 나가면 청취는 멈춘다 (실행 중 명령은 계속)
         if (screenOffListen() && voiceMode.get()) {
             // 화면 꺼짐 모드: 포그라운드 서비스와 함께 청취 유지 시도
@@ -374,7 +393,8 @@ public class MainActivity extends Activity {
         guardCard.addView(label(t("guard_title"), 15, TEXT, true));
         addGuardSwitch(guardCard, "guard_media", "guard_media_desc", "guard_media", true, null);
         addGuardSwitch(guardCard, "guard_noise", "guard_noise_desc", "guard_noise", true, null);
-        addGuardSwitch(guardCard, "guard_confirm", "guard_confirm_desc", "guard_confirm", true, null);
+        addGuardSwitch(guardCard, "guard_confirm", "guard_confirm_desc", "guard_confirm", false, null);
+        addGuardSwitch(guardCard, "guard_risky", "guard_risky_desc", "guard_risky", false, null);
         voiceSwitch = addGuardSwitch(guardCard, "guard_voice", "guard_voice_desc", "guard_voice", false,
                 () -> {
                     if (guardVoice() && enrolledPitch() <= 0) {
@@ -402,7 +422,7 @@ public class MainActivity extends Activity {
 
         // 4.0 카드: GitHub 자동 업데이트 + 화면 꺼짐 청취 + 미디어 제어
         LinearLayout v4Card = card();
-        v4Card.addView(label("🔄 GitHub 자동 업데이트 · 🌙 화면 꺼짐 · 🎵 미디어 제어 (4.1)", 15, TEXT, true));
+        v4Card.addView(label("🔄 GitHub 자동 업데이트 · 🌙 화면 꺼짐 · 🎵 미디어 제어 (4.2)", 15, TEXT, true));
         TextView repoLabel = label("GitHub 저장소 (owner/repo) — 기본값: reachman08/kai-voice", 14, TEXT, true);
         repoLabel.setPadding(0, dp(12), 0, 0);
         v4Card.addView(repoLabel);
@@ -476,6 +496,79 @@ public class MainActivity extends Activity {
         mediaDesc.setPadding(0, dp(4), 0, 0);
         v4Card.addView(mediaDesc);
         root.addView(v4Card);
+
+        // 4.2 카드: 동그라미 팝업 + 말풍선 대답 + 조용히 (음성 대답/삐 소리 기본 꺼짐)
+        LinearLayout v42Card = card();
+        v42Card.addView(label("🫧 동그라미 팝업 · 💬 말풍선 대답 (4.2)", 15, TEXT, true));
+        TextView v42Desc = label("음성으로 지시하면 허락을 묻지 않고 바로 동작해요. "
+                + "대답은 음성이 아니라 말풍선으로 보여줘서 주변에 시끄럽지 않아요. "
+                + "다른 앱을 쓸 때는 작은 동그라미가 화면에 떠 있고, 누르면 KaiVoice가 열려 듣기 시작해요. "
+                + "동그라미는 끌어서 옮길 수 있고, 길게 누르면 숨겨져요.", 13, SUB, false);
+        v42Desc.setPadding(0, dp(6), 0, 0);
+        v42Card.addView(v42Desc);
+
+        Switch circleSwitch = new Switch(this);
+        circleSwitch.setText("🫧 작은 동그라미 팝업 띄우기");
+        circleSwitch.setTextSize(16); circleSwitch.setTextColor(TEXT);
+        circleSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        circleSwitch.setChecked(floatingCircle());
+        circleSwitch.setPadding(0, dp(16), 0, 0);
+        circleSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("floating_circle", checked).apply();
+            if (checked) {
+                if (BubbleService.canShow(this)) {
+                    toast("다른 앱으로 나가면 동그라미가 떠요.");
+                } else {
+                    toast("먼저 \"다른 앱 위에 표시\" 허용이 필요해요.");
+                    try {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Exception e) {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+                    }
+                }
+            } else {
+                BubbleService.hideCircle(this);
+                toast("동그라미 팝업을 껐어요.");
+            }
+        });
+        v42Card.addView(circleSwitch);
+        TextView circleDesc = label("켜져 있으면 다른 앱 위에 작은 동그라미가 떠요. "
+                + "\"다른 앱 위에 표시\" 허용이 필요해요. 위 설정 카드의 말풍선 허용 버튼으로도 켤 수 있어요.", 13, SUB, false);
+        circleDesc.setPadding(0, dp(4), 0, 0);
+        v42Card.addView(circleDesc);
+
+        Switch ttsSwitch = new Switch(this);
+        ttsSwitch.setText("🔊 음성으로 대답하기");
+        ttsSwitch.setTextSize(16); ttsSwitch.setTextColor(TEXT);
+        ttsSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        ttsSwitch.setChecked(ttsEnabled());
+        ttsSwitch.setPadding(0, dp(16), 0, 0);
+        ttsSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("tts_enabled", checked).apply();
+            if (!checked && tts != null) { tts.stop(); ttsSpeaking.set(false); }
+            toast(checked ? "음성 대답을 켰어요." : "음성 대답을 껐어요. 말풍선으로만 대답해요.");
+        });
+        v42Card.addView(ttsSwitch);
+        TextView ttsDesc = label("기본은 꺼져 있어요. 꺼져 있으면 대답은 말풍선으로만 나와요.", 13, SUB, false);
+        ttsDesc.setPadding(0, dp(4), 0, 0);
+        v42Card.addView(ttsDesc);
+
+        Switch beepSwitch = new Switch(this);
+        beepSwitch.setText("🔔 듣기 시작할 때 삐 소리 내기");
+        beepSwitch.setTextSize(16); beepSwitch.setTextColor(TEXT);
+        beepSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        beepSwitch.setChecked(beepEnabled());
+        beepSwitch.setPadding(0, dp(16), 0, 0);
+        beepSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("beep_enabled", checked).apply();
+            toast(checked ? "삐 소리를 켰어요." : "삐 소리를 껐어요.");
+        });
+        v42Card.addView(beepSwitch);
+        TextView beepDesc = label("기본은 꺼져 있어요. 듣는 중 표시는 화면의 🎧와 말풍선으로 확인할 수 있어요.", 13, SUB, false);
+        beepDesc.setPadding(0, dp(4), 0, 0);
+        v42Card.addView(beepDesc);
+        root.addView(v42Card);
 
         TextView footer = label(t("footer"), 12, SUB, false);
         footer.setGravity(Gravity.CENTER);
@@ -652,6 +745,8 @@ public class MainActivity extends Activity {
     }
 
     private void speak(String text) {
+        // 4.2: 음성 대답은 기본 꺼짐. 대답은 말풍선으로만 보여준다 (주변에 시끄럽지 않게).
+        if (!ttsEnabled()) return;
         if (ttsReady && text != null && !text.isEmpty()) {
             stopListeningOnly();
             ttsSpeaking.set(true);
@@ -662,6 +757,7 @@ public class MainActivity extends Activity {
     }
 
     private void beep(boolean start) {
+        if (!beepEnabled()) return;   // 4.2: 삐 소리 기본 꺼짐
         lastOwnSoundAt = System.currentTimeMillis();
         try {
             tone.startTone(start ? ToneGenerator.TONE_PROP_BEEP : ToneGenerator.TONE_PROP_ACK, 150);
@@ -947,7 +1043,7 @@ public class MainActivity extends Activity {
                 .show());
         ui.postDelayed(() -> {
             if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce();
-        }, 3000);
+        }, ttsEnabled() ? 3000 : 600);
         new Thread(() -> {
             boolean answered = false;
             try { answered = latch.await(15, TimeUnit.SECONDS); }
@@ -1104,7 +1200,7 @@ public class MainActivity extends Activity {
             if (voiceMode.get()) {
                 ui.postDelayed(() -> {
                     if (!ttsSpeaking.get()) restartListening(300);
-                }, 6000);
+                }, ttsEnabled() ? 6000 : 400);
             }
         }).start();
     }
@@ -1138,7 +1234,7 @@ public class MainActivity extends Activity {
                 appendLog("❌ " + reason);
                 return reason.isEmpty() ? t("not_heard") : reason;
             }
-            if (isRisky(action)) {
+            if (isRisky(action) && guardRisky()) {
                 if (!confirmRiskyByVoice(reason)) {
                     appendLog("⏹ " + t("no"));
                     return t("no");
@@ -1173,7 +1269,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton(t("no"), (d, w) -> answerConfirm(false))
                 .setOnCancelListener(d -> answerConfirm(false))
                 .show());
-        ui.postDelayed(() -> { if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce(); }, 4000);
+        ui.postDelayed(() -> { if (confirmLatch != null && !ttsSpeaking.get() && !listening.get()) listenOnce(); }, ttsEnabled() ? 4000 : 600);
         boolean answered = latch.await(45, TimeUnit.SECONDS);
         confirmLatch = null;
         stopListeningOnly();
