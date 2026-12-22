@@ -251,6 +251,8 @@ public class MainActivity extends Activity {
     private volatile boolean pauseFailLogged = false;
     private volatile long pauseLastActionAt = 0;
     private volatile String currentGoal = "";
+    // 8.8: 명령 시작 시점 앱 (앱별 자주 쓰는 명령 기록용)
+    private volatile String commandStartPackage = "";
 
     /** 음성 명령 실행 증거. 증거가 없으면 전사돼도 실행하지 않는다. */
     private static class VoiceEvidence {
@@ -2027,6 +2029,63 @@ public class MainActivity extends Activity {
                 && "com.google.android.youtube".equals(svc.currentPackage());
     }
 
+    /** 8.8: 현재 앱 분류 (패키지 + 화면 단서) */
+    private int currentAppClass() {
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        if (svc == null) return AppClassifier.GENERAL;
+        return AppClassifier.classify(svc.currentPackage(),
+                svc.screenClueText());
+    }
+
+    private String currentPackageName() {
+        PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        return svc == null ? "" : svc.currentPackage();
+    }
+
+    /** 8.8: 영상 재생 지시 문장인지 (상품 클릭 오작동 차단 판정용) */
+    private boolean isVideoPlayGoal(String goal) {
+        if (goal == null) return false;
+        String c = goal.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}]+", "");
+        boolean videoWord = containsAnyLower(c, "영상", "동영상", "화면",
+                "릴스", "쇼츠", "video", "reels", "shorts");
+        boolean playWord = containsAnyLower(c, "재생", "틀어", "play",
+                "再生", "播放");
+        return videoWord && playWord;
+    }
+
+    /** 8.8: 성공한 명령을 시작 앱 기준으로 기억한다. */
+    private void recordAppCommand(String goal) {
+        try {
+            String pkg = commandStartPackage;
+            if (pkg == null || pkg.isEmpty()) pkg = currentPackageName();
+            if (pkg == null || pkg.isEmpty()
+                    || pkg.equals(getPackageName())) return;
+            java.util.List<AppCommandMemory.Entry> entries =
+                    AppCommandMemory.decode(
+                            prefs.getString("app_cmd_memory", ""));
+            AppCommandMemory.record(entries, pkg, goal,
+                    System.currentTimeMillis());
+            prefs.edit().putString("app_cmd_memory",
+                    AppCommandMemory.encode(entries)).apply();
+            DiagLog.log("memory", "앱별 명령 기억 pkg=" + pkg
+                    + " goal=" + goal + " 자주="
+                    + AppCommandMemory.topCommands(entries, pkg, 5));
+        } catch (Exception ignored) { }
+    }
+
+    /** 8.8: 지금 앱에서 자주 쓰는 명령 한 줄 (프롬프트/교정 힌트용) */
+    private String frequentCommandsLine() {
+        try {
+            return AppCommandMemory.promptLine(
+                    AppCommandMemory.decode(
+                            prefs.getString("app_cmd_memory", "")),
+                    currentPackageName());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private boolean youtubeHoldActive() {
         return youtubePausedHold.get()
                 && System.currentTimeMillis() < youtubeHoldUntil;
@@ -2109,7 +2168,27 @@ public class MainActivity extends Activity {
                     int[] surf = svc.youtubePauseSurface();
                     kind = surf[0]; tapX = surf[1]; tapY = surf[2];
                 }
-                if (PauseSurface.tapToPause(kind) && svc != null) {
+                // 8.8: 릴스/틱톡 같은 짧은 영상은 미디어 키가 안 먹는
+                // 경우가 많아 화면 중앙 탭 토글을 쓴다. 재생 중일 때만
+                // 여기 오므로 토글이 일시정지 방향이다.
+                int appCls = currentAppClass();
+                String pkg = currentPackageName();
+                boolean shortVideoTap = svc != null
+                        && appCls == AppClassifier.SHORT_VIDEO
+                        && !youtubeForeground();
+                if (shortVideoTap) {
+                    android.util.DisplayMetrics dm =
+                            getResources().getDisplayMetrics();
+                    tapX = PauseSurface.clampCenterX(
+                            dm.widthPixels / 2, dm.widthPixels);
+                    tapY = PauseSurface.clampCenterY(
+                            dm.heightPixels / 2, dm.heightPixels);
+                }
+                DiagLog.log("media", "일시정지 앱 분류="
+                        + AppClassifier.label(appCls) + " pkg=" + pkg
+                        + " shortVideoTap=" + shortVideoTap);
+                if ((PauseSurface.tapToPause(kind) || shortVideoTap)
+                        && svc != null) {
                     boolean ok = svc.tap(tapX, tapY);
                     DiagLog.log("media", "일시정지 중앙 탭 1회 reason="
                             + reason + " kind="
@@ -2126,6 +2205,25 @@ public class MainActivity extends Activity {
                 paused = !otherMediaPlayingRaw();
                 if (!paused) {
                     Thread.sleep(700);
+                    paused = !otherMediaPlayingRaw();
+                }
+                // 8.8: 영상 앱에서 미디어 키가 안 먹으면 중앙 탭 한 번.
+                // 넷플릭스 같은 스트리밍은 탭이 컨트롤만 띄우므로 제외.
+                if (!paused && explicit && svc != null
+                        && AppClassifier.isVideo(appCls)
+                        && !AppClassifier.isStreaming(pkg)
+                        && !PauseSurface.tapToPause(kind)
+                        && !shortVideoTap) {
+                    android.util.DisplayMetrics dm =
+                            getResources().getDisplayMetrics();
+                    int cx = PauseSurface.clampCenterX(
+                            dm.widthPixels / 2, dm.widthPixels);
+                    int cy = PauseSurface.clampCenterY(
+                            dm.heightPixels / 2, dm.heightPixels);
+                    boolean ok = svc.tap(cx, cy);
+                    DiagLog.log("media", "일시정지 영상 앱 중앙 탭 폴백 ok="
+                            + ok + " pkg=" + pkg);
+                    Thread.sleep(900);
                     paused = !otherMediaPlayingRaw();
                 }
             } catch (InterruptedException e) {
@@ -4454,9 +4552,71 @@ public class MainActivity extends Activity {
      * (유튜브 표시 + 클릭, 재생 지시면 재생 시작) 확인 후에만 띄우고,
      * 실패하면 이유를 말풍선으로 보여준다.
      */
+    /**
+     * 8.8: 유튜브가 아닌 영상 앱(인스타 릴스/틱톡/넷플릭스 등) 재생.
+     * 이미 재생 중이면 건드리지 않고, 미디어 키 -> (스트리밍 제외)
+     * 중앙 탭 한 번 순서로 시도하고 실제 재생을 확인한다.
+     */
+    private boolean playCurrentVideoApp(PilotAccessibilityService svc)
+            throws InterruptedException {
+        if (otherMediaPlayingRaw()) return true;
+        MediaControl.send(this, MediaControl.PLAY);
+        long deadline = System.currentTimeMillis() + 1800;
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(300);
+            if (otherMediaPlayingRaw()) return true;
+        }
+        String pkg = currentPackageName();
+        if (svc != null && !AppClassifier.isStreaming(pkg)) {
+            android.util.DisplayMetrics dm =
+                    getResources().getDisplayMetrics();
+            int cx = PauseSurface.clampCenterX(
+                    dm.widthPixels / 2, dm.widthPixels);
+            int cy = PauseSurface.clampCenterY(
+                    dm.heightPixels / 2, dm.heightPixels);
+            boolean tapped = svc.tap(cx, cy);
+            DiagLog.log("media", "영상 앱 중앙 탭 재생 pkg=" + pkg
+                    + " ok=" + tapped);
+            deadline = System.currentTimeMillis() + 2500;
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(350);
+                if (otherMediaPlayingRaw()) return true;
+            }
+        }
+        return otherMediaPlayingRaw();
+    }
+
     private boolean handleCenterVideoGoal(String goal) {
         if (!isCenterVideoGoal(goal)) return false;
         PilotAccessibilityService svc = PilotAccessibilityService.instance;
+        // 8.8: 앱 분류 게이트. 쇼핑/일반 앱에서 "영상 재생"은 상품·
+        // 게시물 클릭이 아니다. 영상 앱 이름이 적혀 있을 때만 그 앱을
+        // 열어 재생하고, 아니면 누르지 않고 이유를 알려준다.
+        if (svc != null) {
+            int cls = currentAppClass();
+            String named = AppClassifier.namedVideoApp(goal);
+            DiagLog.log("media", "영상 재생 앱 분류="
+                    + AppClassifier.label(cls) + " pkg="
+                    + currentPackageName() + " named=" + named
+                    + " goal=" + goal);
+            if (!AppClassifier.isVideo(cls)
+                    && cls != AppClassifier.MUSIC && named == null) {
+                String msg = "지금은 " + AppClassifier.label(cls)
+                        + "이라 영상 재생으로 상품이나 항목을 누르지 않았어요. "
+                        + "유튜브 영상을 재생하려면 \"유튜브 영상 재생해줘\"라고 "
+                        + "말씀해 주세요.";
+                currentGoal = goal;
+                showHeardBubbleOnce(goal);
+                setStatus(msg);
+                appendLog("⏸ " + msg);
+                addBubble(msg, false);
+                finishListenMedia("videoPlayBlockedGeneralApp");
+                if (voiceMode.get() && !listeningHalted()) {
+                    restartListening(250);
+                }
+                return true;
+            }
+        }
         if (svc == null) {
             String msg = t("need_a11y");
             setStatus(msg);
@@ -4497,7 +4657,35 @@ public class MainActivity extends Activity {
                 boolean wantsYouTube = isYouTubeGoal(goal)
                         || containsAnyLower(compactGoal, "가운데", "중앙", "중간",
                                 "보이는", "center", "middle");
-                if (!youtubeForeground() && play && !wantsYouTube) {
+                String namedApp = AppClassifier.namedVideoApp(goal);
+                int fgCls = currentAppClass();
+                if (play && AppClassifier.isVideo(fgCls)
+                        && !youtubeForeground()) {
+                    // 8.8: 인스타 릴스/틱톡/넷플릭스 등 지금 영상 앱 재생
+                    ok = playCurrentVideoApp(svc);
+                    DiagLog.log("media", "영상 앱 재생 ok=" + ok
+                            + " pkg=" + currentPackageName());
+                    if (!ok) failReason = t("center_video_fail_play");
+                } else if (play && namedApp != null
+                        && !"YouTube".equals(namedApp)
+                        && !AppClassifier.isVideo(fgCls)) {
+                    // 8.8: 이름 적힌 영상 앱을 열어 재생
+                    boolean launched = openApp(namedApp);
+                    DiagLog.log("media", "영상 앱 열기 app=" + namedApp
+                            + " launched=" + launched);
+                    long deadline = System.currentTimeMillis() + 8000;
+                    while (!AppClassifier.isVideo(currentAppClass())
+                            && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(300);
+                    }
+                    if (!AppClassifier.isVideo(currentAppClass())) {
+                        failReason = t("center_video_fail_open");
+                    } else {
+                        Thread.sleep(1200);
+                        ok = playCurrentVideoApp(svc);
+                        if (!ok) failReason = t("center_video_fail_play");
+                    }
+                } else if (!youtubeForeground() && play && !wantsYouTube) {
                     // 지금 앱의 화면/영상을 그대로 재생한다.
                     MediaControl.send(this, MediaControl.PLAY);
                     long deadline = System.currentTimeMillis() + 3000;
@@ -4615,6 +4803,7 @@ public class MainActivity extends Activity {
             }
             running.set(false);
             final boolean finalOk = ok;
+            if (ok) recordAppCommand(goal);
             String msg = ok ? t(play ? "center_video_played"
                     : "center_video_opened")
                     : (failReason != null ? failReason
@@ -4803,6 +4992,7 @@ public class MainActivity extends Activity {
             return false;
         }
         startYouTubePausedHold("searchGoal", 60000, false);
+        recordAppCommand(goal);
         String msg = "🔍 '" + query + "' 검색했어요.";
         appendLog(msg);
         setStatus(msg);
@@ -4814,6 +5004,7 @@ public class MainActivity extends Activity {
     }
 
     private void dispatchCommand(String text) {
+        commandStartPackage = currentPackageName();
         // 8.3: 쿨다운 중에는 로컬 명령만. 중복 검사는 진입점에서
         // 이미 했으므로 여기서 다시 검사하지 않는다.
         if (GeminiClient.cooldownActive()) {
@@ -4845,7 +5036,9 @@ public class MainActivity extends Activity {
         correcting.set(true);
         setEq(EqualizerView.THINKING);
         setStatus(t("asr_correcting"));
-        String history = prefs.getString("history", "");
+        String history = prefs.getString("history", "")
+                + "\n" + frequentCommandsLine();
+        commandStartPackage = currentPackageName();
         new Thread(() -> {
             String corrected = fallback;
             boolean correctionEmpty = false;
@@ -5039,6 +5232,8 @@ public class MainActivity extends Activity {
 
     /** 유튜브 PiP/음악 플레이어 로컬 제어 (Gemini 없이 바로 실행) */
     private void handleMediaCommand(String goal, int cmd) {
+        if (commandStartPackage.isEmpty()) commandStartPackage = currentPackageName();
+        recordAppCommand(goal);
         currentGoal = goal;
         showHeardBubbleOnce(goal);
         saveHistory(goal);
@@ -5728,6 +5923,7 @@ public class MainActivity extends Activity {
                 }
             }
             boolean ok = doneCount > 0;
+            if (ok) recordAppCommand(goal);
             running.set(false);
             String msg = ok ? scrollDoneMessage(forward, doneCount)
                     : "❌ " + t("not_heard");
@@ -5970,7 +6166,12 @@ public class MainActivity extends Activity {
             PilotAccessibilityService svc = PilotAccessibilityService.instance;
             if (svc == null) return t("need_a11y");
             setStatus(t("thinking") + " (" + step + ")");
-            String screen = svc.dumpScreen();
+            String screen = AppClassifier.promptLine(
+                    svc.currentPackage(),
+                    AppClassifier.classify(svc.currentPackage(),
+                            svc.screenClueText()))
+                    + "\n" + frequentCommandsLine()
+                    + "\n" + svc.dumpScreen();
             // 8.6: Groq 키가 있으면 화면 판단을 Gemini/Groq 번갈아
             // 나눠 쓰고, 한쪽 실패 시 다른 쪽으로 전환한다.
             JSONObject action = GeminiClient.nextActionShared(
@@ -6136,11 +6337,43 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 appendLog("✅ " + t("done"));
+                recordAppCommand(goal);
                 return t("done");
             }
             if ("fail".equals(type)) {
                 appendLog("❌ " + reason);
                 return t("not_heard");
+            }
+            // 8.8: 쇼핑/일반 앱에서 영상 재생 지시로 상품·항목을
+            // 클릭하거나 재생 키를 보내지 않는다.
+            if (isVideoPlayGoal(goal)
+                    && AppClassifier.namedVideoApp(goal) == null
+                    && !AppClassifier.isVideo(currentAppClass())
+                    && ("click".equals(type) || "click_xy".equals(type)
+                        || "long_click".equals(type)
+                        || "media_play".equals(type))) {
+                DiagLog.log("agent", "일반/쇼핑 앱 영상 재생 클릭 차단 type="
+                        + type + " pkg=" + currentPackageName()
+                        + " goal=" + goal);
+                return "지금은 " + AppClassifier.label(currentAppClass())
+                        + "이라 영상 재생으로 항목을 누르지 않았어요. "
+                        + "유튜브 영상을 재생하려면 그렇게 말씀해 주세요.";
+            }
+            // 8.8: 클릭 대상 검증. 없는 번호/안 보이는 요소는 누르지
+            // 않고 에이전트에게 다시 고르게 한다.
+            if (("click".equals(type) || "long_click".equals(type))
+                    && !svc.isValidIndex(action.optInt("index", -1))) {
+                DiagLog.log("agent", "클릭 대상 검증 실패 type=" + type
+                        + " index=" + action.optInt("index", -1));
+                history.append(" (차단됨: 그 번호 요소가 화면에 없어. "
+                        + "목록에서 목표 대상과 글자가 맞는 번호를 다시 골라); ");
+                Thread.sleep(200);
+                continue;
+            }
+            if ("click".equals(type) || "long_click".equals(type)) {
+                DiagLog.log("agent", "클릭 대상 확인 label=\""
+                        + svc.nodeLabel(action.optInt("index", -1))
+                        + "\" goal=" + goal);
             }
             // 8.5: 명시 받아쓰기/검색/전송 지시가 아니면 에이전트의
             // 입력·전송 동작 금지. 오인식이 검색창 입력으로 번진 사례 방지.
@@ -6189,7 +6422,9 @@ public class MainActivity extends Activity {
             } else {
                 failCount = 0;
             }
-            Thread.sleep(1200);
+            // 8.8: 연속 동작이 끊기지 않게 짧게만 쉰다. 화면 전환이
+            // 큰 동작만 조금 더 기다린다.
+            Thread.sleep(largeAction ? 700 : 300);
         }
         return "❌ 여러 번 시도했지만 끝내지 못해서 멈췄어요. 다시 말씀해 주세요.";
     }

@@ -343,6 +343,10 @@ public class PilotAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo node = nodeAt(idx);
         if (node == null) return false;
         Rect b = new Rect(); node.getBoundsInScreen(b);
+        // 8.8: 클릭 대상 검증 기록. 커서는 이 요소 중심으로 빠르게 간다.
+        DiagLog.log("a11y", "클릭 대상 idx=" + idx + " label=\""
+                + truncate(nodeLabel(idx)) + "\" center=("
+                + b.centerX() + "," + b.centerY() + ")");
         // 7.8: 커서가 요소 중심으로 움직인 뒤 클릭한다.
         long wait = (b.width() > 0 && b.height() > 0)
                 ? moveCursorTo(b.centerX(), b.centerY()) : 0;
@@ -615,6 +619,51 @@ public class PilotAccessibilityService extends AccessibilityService {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /** 8.8: 화면 글자/설명/리소스 이름 모음 (앱 분류 단서용, 짧게 자름) */
+    public String screenClueText() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return "";
+            StringBuilder sb = new StringBuilder();
+            collectClues(root, sb, 0);
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void collectClues(AccessibilityNodeInfo node, StringBuilder sb,
+                              int depth) {
+        if (node == null || depth > 25 || sb.length() > 4000) return;
+        CharSequence t = node.getText();
+        if (t != null && t.length() > 0) sb.append(t).append(' ');
+        CharSequence d = node.getContentDescription();
+        if (d != null && d.length() > 0) sb.append(d).append(' ');
+        String vid = node.getViewIdResourceName();
+        if (vid != null) sb.append(vid).append(' ');
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectClues(node.getChild(i), sb, depth + 1);
+        }
+    }
+
+    /** 8.8: 클릭 대상 검증용 요소 글자. 없으면 빈 문자열. */
+    public synchronized String nodeLabel(int idx) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return "";
+        CharSequence t = node.getText();
+        if (t != null && t.length() > 0) return t.toString();
+        CharSequence d = node.getContentDescription();
+        return d != null ? d.toString() : "";
+    }
+
+    public synchronized boolean isValidIndex(int idx) {
+        AccessibilityNodeInfo node = nodeAt(idx);
+        if (node == null) return false;
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        return b.width() > 0 && b.height() > 0 && node.isVisibleToUser();
     }
 
     /**

@@ -234,3 +234,31 @@ plainly what is unverified — do not send silently.
       250ms (was 700); scroll distance and exact count unchanged
       ("아래로 두번 내려" = exactly two).
 - [ ] API call counts unchanged (user instruction).
+
+## 8.8 additions (app classification + per-app command memory, 2026-12-22)
+- [ ] App classification by package/screen clues: YouTube/Netflix/
+      Disney+/Twitch etc = video; Instagram reels/TikTok = short
+      video; AliExpress/Amazon/Coupang shopping/Temu = shopping;
+      unknown apps use screen clues (reels vs cart/shipping).
+- [ ] In shopping/general apps, "영상 재생" does not click a product
+      or item and does not send play; bubble explains and suggests
+      naming the video app. Agent click/media_play for a video-play
+      goal in such apps is blocked too.
+- [ ] In video apps, play/pause works: YouTube existing paths;
+      reels/TikTok pause via center tap toggle (playing confirmed
+      first), play via media key then center tap; Netflix/streaming
+      uses media key only (tap would only show controls). Named
+      video app ("인스타 릴스 재생해줘") opens that app then plays.
+- [ ] Agent prompt carries current app classification + rule and
+      per-app frequent commands; click target index validated
+      (exists/visible) and label logged before clicking; cursor
+      moves fast (8.7) to the exact element center.
+- [ ] Continuous agent actions settle 300ms (700ms for large
+      actions), down from 1200ms, so multi-step work flows.
+- [ ] Per-app frequent commands: successful commands recorded per
+      package (max 20/app, on-device only), top 5 fed to correction
+      hint and agent prompt for that app only.
+- [ ] Unit tests: AppClassifier (packages, reels/shopping clues,
+      Coupang shopping vs Coupang Play, named app) and
+      AppCommandMemory (per-app separation, top order, encode/
+      decode roundtrip, 20 cap) pass.
