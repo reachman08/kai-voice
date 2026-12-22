@@ -262,3 +262,44 @@ plainly what is unverified — do not send silently.
       Coupang shopping vs Coupang Play, named app) and
       AppCommandMemory (per-app separation, top order, encode/
       decode roundtrip, 20 cap) pass.
+
+## 8.9 additions (center-video ad guard, 2026-12-22 log)
+- [ ] Center-video candidates whose label (text/description/viewId,
+      incl. card-container siblings) contains ad/Sponsored/shopping
+      clues (광고, Sponsored, 지금 쇼핑, 자세히 알아보기,
+      AliExpress/Temu, ad/shopping/product card ids, CTA) are
+      excluded; exclusion and each kept candidate label + safe flag
+      are logged (`가운데 영상 후보 제외(광고/쇼핑)`, `label=`).
+- [ ] Cursor clicks videos only, never ads: candidates without
+      clear video clues are excluded even as first candidate
+      (`가운데 영상 후보 제외(영상 단서 없음)`); agent click on an
+      ad/shopping element in YouTube is blocked and re-chosen
+      (`광고 클릭 차단`), and video-play click_xy/long_click_xy
+      in YouTube is blocked (target cannot be verified).
+- [ ] No safe candidate -> nothing is tapped (no fixed-coordinate
+      fallback); bubble explains instead of clicking an ad.
+- [ ] After a candidate tap, if foreground is not YouTube, stop
+      immediately, press Back once, log leftPkg/back/fg, bubble
+      explains; no next candidate and no further play keys.
+      Same guard inside the playback-confirm loop.
+- [ ] Playback not confirmed -> next candidate only if it is a
+      safe candidate (clear video clues: 조회수/views/duration),
+      still on the YouTube feed (not watch screen), and that
+      candidate still exists on the current screen; otherwise stop
+      candidate tapping. Player re-tap uses the current player
+      surface center, never the old feed coordinates.
+- [ ] Above/center/below distinction: "위에 보이는 영상" taps only
+      the top-half safe candidate (topmost first), "중앙/가운데 영상"
+      only the middle-third safe candidate (closest to center
+      first), "아래 영상" only the bottom-half safe candidate
+      (bottommost first); if none in that zone, nothing elsewhere
+      is tapped. No position word = any safe candidate. Position
+      is logged (`영상 위치 지시=`).
+- [ ] Unit tests: CenterVideoGuard (ad/shopping exclusion,
+      positionOf top/bottom/center, inPosition halves,
+      safe-next requires video clues, empty label not safe-next,
+      watch-screen detection, label summarize) pass.
+- [ ] Real-device check needed: YouTube "영상 재생해줘" with an ad
+      card near center does not open AliExpress/shopping; normal
+      center video still plays; diagnostic log shows candidate
+      labels. (Not tested on a real device by the builder.)

@@ -705,6 +705,8 @@ public class Lang {
         put("ko","skip_done","⏭ 스킵 버튼을 눌렀어요.");
         put("ko","skip_not_found","❌ 스킵 버튼을 찾지 못했어요. 광고가 끝나면 다시 말씀해 주세요.");
         put("ko","center_video_fail_play","❌ 가운데 영상을 눌렀지만 재생이 시작되지 않았어요. 영상을 손으로 한 번 누르거나 다시 말씀해 주세요.");
+        put("ko","center_video_left","❌ 광고나 외부 링크로 넘어간 것 같아 바로 뒤로 돌아왔어요. 더 누르지 않았어요. 영상을 손으로 한 번 누르거나 다시 말씀해 주세요.");
+        put("ko","center_video_no_safe","❌ 광고가 아닌 가운데 영상을 찾지 못해 누르지 않았어요. 화면을 조금 내리거나 다시 말씀해 주세요.");
         put("en","diag_title","🩺 Diagnostics");
         put("en","diag_desc","Records where things get stuck, in time order. Copy it and send it to Kai to get fixes based on the log. Your full API key is never recorded.");
         put("en","diag_copy","📋 Copy diagnostic log");
@@ -727,6 +729,8 @@ public class Lang {
         put("en","skip_done","⏭ Tapped the skip button.");
         put("en","skip_not_found","❌ I could not find a skip button. Please say it again when the ad ends.");
         put("en","center_video_fail_play","❌ I tapped the center video but playback did not start. Please tap it once or say it again.");
+        put("en","center_video_left","❌ That tap seems to have opened an ad or external link, so I went straight back and tapped nothing else. Please tap the video once or say it again.");
+        put("en","center_video_no_safe","❌ I could not find a non-ad video in the center, so I tapped nothing. Please scroll a little or say it again.");
         put("ja","empty_transcript","🗣 声は聞こえましたが言葉が聞き取れませんでした。同じ録音をもう一度聞いても空でした。もう少し近づいて言ってください。");
         put("ja","battery_bubble","🔋 バッテリー最適化の除外がオフです。節電でKaiVoiceが止まると他のアプリで聞き取りが切れることがあります。KaiVoiceの診断カードから許可してください。");
         put("ja","center_video_opened","▶ 画面中央の動画をタップして開きました。");
@@ -736,6 +740,8 @@ public class Lang {
         put("ja","skip_done","⏭ スキップボタンを押しました。");
         put("ja","skip_not_found","❌ スキップボタンが見つかりませんでした。広告が終わったらもう一度言ってください。");
         put("ja","center_video_fail_play","❌ 中央の動画をタップしましたが再生が始まりませんでした。もう一度言ってください。");
+        put("ja","center_video_left","❌ 広告や外部リンクに移動したようなので、すぐ戻ってそれ以上タップしませんでした。もう一度言ってください。");
+        put("ja","center_video_no_safe","❌ 広告ではない中央の動画が見つからず、タップしませんでした。少しスクロールしてもう一度言ってください。");
         put("my","empty_transcript","🗣 အသံကြားရပေမယ့် စကားကို နားမလည်နိုင်ပါ။ တူညီသောအသံဖမ်းကို ထပ်နားထောင်သော်လည်း ဗလာဖြစ်နေသည်။ နည်းနည်းနီးနီး ထပ်ပြောပါ။");
         put("my","battery_bubble","🔋 Battery optimization exemption ပိတ်ထားသည်။ ဘက်ထရီချွေတာမှုက KaiVoice ကို ရပ်လိုက်လျှင် အခြား app များတွင် နားထောင်ခြင်း ပြတ်နိုင်သည်။ KaiVoice diagnostics card မှ ခွင့်ပြုပါ။");
         put("my","center_video_opened","▶ မျက်နှာပြင်အလယ်ရှိ ဗီဒီယိုကို နှိပ်၍ ဖွင့်ပြီးပါပြီ။");

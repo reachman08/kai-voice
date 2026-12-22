@@ -793,39 +793,86 @@ public class PilotAccessibilityService extends AccessibilityService {
     }
 
 
+    /** 8.9: 가운데 영상 후보 (좌표 + 라벨 + 안전 여부) */
+    private static final class CenterCand {
+        final Rect rect; final String label; final boolean safeNext;
+        CenterCand(Rect r, String label) {
+            this.rect = r; this.label = label;
+            this.safeNext = CenterVideoGuard.isSafeNext(label);
+        }
+    }
+
     /**
      * 7.7: 화면 중앙에 가장 가까운 큰 클릭 가능 요소(영상 카드/썸네일)
      * 후보 중심 좌표를 가까운 순서로 반환한다. 고정 좌표(45%)는
      * 레이아웃마다 썸네일이 아래에 있어 빗나갔다 (7.6 로그).
+     * 8.9: 광고/Sponsored/쇼핑 링크 단서가 있는 후보는 제외하고,
+     * 후보 라벨을 로그에 남긴다. 반환 배열의 [4]=1이면 재생 실패
+     * 뒤 다음 후보로 눌러도 되는 안전 후보(영상 단서 뚜렷)다.
      */
     public synchronized List<int[]> centerVideoCandidates() {
+        return centerVideoCandidates(CenterVideoGuard.POS_ANY);
+    }
+
+    /**
+     * 8.9: 위치 지정 후보. 위쪽 지시면 화면 위 절반 후보만 위에서부터,
+     * 아래쪽 지시면 아래 절반 후보만 아래에서부터, 중앙 지시면 화면
+     * 중간 1/3 구간 후보만 중앙에 가까운 순서로 반환한다. 지시한
+     * 위치에 안전한 영상이 없으면 다른 위치를 누르지 않게 빈 목록이다.
+     */
+    public synchronized List<int[]> centerVideoCandidates(int position) {
         List<int[]> out = new ArrayList<>();
         try {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return out;
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
             int w = dm.widthPixels, h = dm.heightPixels;
-            List<Rect> rects = new ArrayList<>();
-            collectLargeClickable(root, rects, 0, w, h);
+            List<CenterCand> cands = new ArrayList<>();
+            collectLargeClickable(root, cands, 0, w, h);
             final int cx = w / 2, cy = h / 2;
-            Collections.sort(rects, (a, b) -> {
-                double da = Math.hypot(a.centerX() - cx, (a.centerY() - cy) * 1.4);
-                double db = Math.hypot(b.centerX() - cx, (b.centerY() - cy) * 1.4);
+            // 8.9: 위/아래 지시면 그 절반 후보만 남긴다.
+            cands.removeIf(c -> !CenterVideoGuard.inPosition(
+                    c.rect.centerY(), h, position));
+            Collections.sort(cands, (a, b) -> {
+                if (position == CenterVideoGuard.POS_TOP) {
+                    return Integer.compare(a.rect.centerY(),
+                            b.rect.centerY());
+                }
+                if (position == CenterVideoGuard.POS_BOTTOM) {
+                    return Integer.compare(b.rect.centerY(),
+                            a.rect.centerY());
+                }
+                // 안전 후보를 먼저, 그다음 중앙에 가까운 순서
+                if (a.safeNext != b.safeNext) return a.safeNext ? -1 : 1;
+                double da = Math.hypot(a.rect.centerX() - cx,
+                        (a.rect.centerY() - cy) * 1.4);
+                double db = Math.hypot(b.rect.centerX() - cx,
+                        (b.rect.centerY() - cy) * 1.4);
                 return Double.compare(da, db);
             });
-            for (Rect r : rects) {
+            for (CenterCand c : cands) {
                 boolean dup = false;
-                for (int[] c : out) {
-                    if (Math.abs(c[0] - r.centerX()) < w * 0.2
-                            && Math.abs(c[1] - r.centerY()) < h * 0.12) {
+                for (int[] o : out) {
+                    if (Math.abs(o[0] - c.rect.centerX()) < w * 0.2
+                            && Math.abs(o[1] - c.rect.centerY()) < h * 0.12) {
                         dup = true; break;
                     }
                 }
-                if (!dup) out.add(new int[]{r.centerX(), r.centerY(),
-                        r.width(), r.height()});
+                if (!dup) {
+                    out.add(new int[]{c.rect.centerX(), c.rect.centerY(),
+                            c.rect.width(), c.rect.height(),
+                            c.safeNext ? 1 : 0});
+                    DiagLog.log("a11y", "가운데 영상 후보 idx="
+                            + (out.size() - 1) + " x=" + c.rect.centerX()
+                            + " y=" + c.rect.centerY()
+                            + " safe=" + c.safeNext + " label=\""
+                            + CenterVideoGuard.summarize(c.label, 120)
+                            + "\"");
+                }
                 if (out.size() >= 5) break;
             }
-            DiagLog.log("a11y", "가운데 영상 후보 " + out.size() + "개");
+            DiagLog.log("a11y", "가운데 영상 후보 " + out.size() + "개 위치="
+                            + CenterVideoGuard.positionLabel(position));
         } catch (Exception e) {
             DiagLog.log("a11y", "가운데 영상 후보 실패: " + e.getMessage());
         }
@@ -833,7 +880,7 @@ public class PilotAccessibilityService extends AccessibilityService {
     }
 
     private void collectLargeClickable(AccessibilityNodeInfo node,
-                                       List<Rect> out, int depth,
+                                       List<CenterCand> out, int depth,
                                        int w, int h) {
         if (node == null || depth > 40 || out.size() > 60) return;
         Rect b = new Rect();
@@ -844,13 +891,32 @@ public class PilotAccessibilityService extends AccessibilityService {
                 && b.height() >= h * 0.08 && b.height() <= h * 0.5
                 && b.centerY() > h * 0.12 && b.centerY() < h * 0.88;
         if (large && node.isVisibleToUser()) {
-            if (node.isClickable()) {
-                out.add(new Rect(b));
-            } else {
+            boolean clickable = node.isClickable();
+            if (!clickable) {
                 AccessibilityNodeInfo cur = node.getParent();
                 for (int i = 0; i < 4 && cur != null; i++) {
-                    if (cur.isClickable()) { out.add(new Rect(b)); break; }
+                    if (cur.isClickable()) { clickable = true; break; }
                     cur = cur.getParent();
+                }
+            }
+            if (clickable) {
+                String label = candidateLabel(node, h);
+                if (CenterVideoGuard.isAdOrShopping(label)) {
+                    // 8.9: 광고/쇼핑 카드는 후보에서 제외 (AliExpress행 방지)
+                    DiagLog.log("a11y", "가운데 영상 후보 제외(광고/쇼핑) x="
+                            + b.centerX() + " y=" + b.centerY()
+                            + " label=\""
+                            + CenterVideoGuard.summarize(label, 120) + "\"");
+                } else if (!CenterVideoGuard.isSafeNext(label)) {
+                    // 8.9 추가 지시: 커서는 광고를 클릭하지 않고
+                    // 영상만 찾아 클릭한다. 영상 단서(조회수/길이 등)가
+                    // 뚜렷하지 않은 후보는 첫 후보로도 누르지 않는다.
+                    DiagLog.log("a11y", "가운데 영상 후보 제외(영상 단서 없음) x="
+                            + b.centerX() + " y=" + b.centerY()
+                            + " label=\""
+                            + CenterVideoGuard.summarize(label, 120) + "\"");
+                } else {
+                    out.add(new CenterCand(new Rect(b), label));
                 }
             }
         }
@@ -859,6 +925,53 @@ public class PilotAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * 8.9: 후보 라벨 모으기. 노드 하위 글자/설명/리소스 이름과,
+     * 카드 컨테이너로 보이는 부모(너무 크지 않은)의 직계 자식 단서를
+     * 함께 본다. 광고 표식은 썸네일 옆 형제 요소에 있는 경우가 많다.
+     */
+    private String candidateLabel(AccessibilityNodeInfo node, int h) {
+        StringBuilder sb = new StringBuilder();
+        collectLabelText(node, sb, 0);
+        AccessibilityNodeInfo cur = node.getParent();
+        for (int i = 0; i < 2 && cur != null; i++) {
+            Rect pb = new Rect();
+            cur.getBoundsInScreen(pb);
+            if (pb.height() > 0 && pb.height() <= h * 0.6) {
+                appendNodeText(cur, sb);
+                for (int j = 0; j < cur.getChildCount(); j++) {
+                    AccessibilityNodeInfo child = cur.getChild(j);
+                    if (child == null) continue;
+                    appendNodeText(child, sb);
+                    for (int k = 0; k < child.getChildCount(); k++) {
+                        appendNodeText(child.getChild(k), sb);
+                    }
+                }
+            }
+            cur = cur.getParent();
+        }
+        return sb.toString();
+    }
+
+    private void appendNodeText(AccessibilityNodeInfo node,
+                                StringBuilder sb) {
+        if (node == null || sb.length() > 600) return;
+        CharSequence t = node.getText();
+        if (t != null && t.length() > 0) sb.append(t).append(' ');
+        CharSequence d = node.getContentDescription();
+        if (d != null && d.length() > 0) sb.append(d).append(' ');
+        String vid = node.getViewIdResourceName();
+        if (vid != null) sb.append(vid).append(' ');
+    }
+
+    private void collectLabelText(AccessibilityNodeInfo node,
+                                  StringBuilder sb, int depth) {
+        if (node == null || depth > 6 || sb.length() > 600) return;
+        appendNodeText(node, sb);
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectLabelText(node.getChild(i), sb, depth + 1);
+        }
+    }
 
     /**
      * 8.2: 지금 유튜브 화면이 쇼츠/전체화면인지, 중앙 탭 좌표는 어디인지.

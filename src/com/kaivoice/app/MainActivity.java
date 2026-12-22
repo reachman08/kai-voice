@@ -4654,7 +4654,9 @@ public class MainActivity extends Activity {
                 // 여는 일은 없게, 유튜브/가운데 표현이 있을 때만 연다.
                 String compactGoal = goal.trim().toLowerCase(Locale.ROOT)
                         .replaceAll("[\\s\\p{Punct}]+", "");
+                int videoPos = CenterVideoGuard.positionOf(goal);
                 boolean wantsYouTube = isYouTubeGoal(goal)
+                        || videoPos != CenterVideoGuard.POS_ANY
                         || containsAnyLower(compactGoal, "가운데", "중앙", "중간",
                                 "보이는", "center", "middle");
                 String namedApp = AppClassifier.namedVideoApp(goal);
@@ -4724,41 +4726,118 @@ public class MainActivity extends Activity {
                     // 좌표보다 아래에 있어 빗나갔다.)
                     android.util.DisplayMetrics dm =
                             getResources().getDisplayMetrics();
-                    java.util.List<int[]> cands = svc.centerVideoCandidates();
-                    if (cands.isEmpty()) {
-                        cands.add(new int[]{dm.widthPixels / 2,
-                                (int) (dm.heightPixels * 0.45f), 0, 0});
-                        DiagLog.log("media", "가운데 영상 후보 없음, 고정 좌표 사용");
-                    }
+                    java.util.List<int[]> cands =
+                            svc.centerVideoCandidates(videoPos);
+                    DiagLog.log("media", "영상 위치 지시="
+                            + CenterVideoGuard.positionLabel(videoPos)
+                            + " goal=" + goal);
                     boolean tapped = false;
                     boolean playingNow = false;
-                    for (int ci = 0; ci < cands.size() && !playingNow; ci++) {
+                    boolean leftYouTube = false;
+                    if (cands.isEmpty()) {
+                        // 8.9: 광고 제외 후 후보가 없으면 고정 좌표를
+                        // 누르지 않는다 (광고/상품 링크를 누를 수 있음).
+                        DiagLog.log("media",
+                                "가운데 영상 안전 후보 없음, 고정 좌표 누르지 않음");
+                        failReason = t("center_video_no_safe");
+                    }
+                    for (int ci = 0; ci < cands.size() && !playingNow
+                            && !leftYouTube; ci++) {
                         int[] c = cands.get(ci);
+                        boolean safe = c.length > 4 && c[4] == 1;
+                        if (ci > 0) {
+                            // 8.9: 재생 확인 실패 뒤에는 무조건 다음
+                            // 후보를 누르지 않는다. 안전 후보(영상 단서
+                            // 뚜렷)이고, 아직 유튜브 피드 화면이며,
+                            // 그 후보가 지금 화면에도 있을 때만 누른다.
+                            // 시청 화면으로 넘어갔으면 피드 좌표는
+                            // 무효라 광고/댓글을 누를 수 있다.
+                            if (!safe) {
+                                DiagLog.log("media",
+                                        "가운데 영상 다음 후보 중단: 안전 후보 아님 idx="
+                                                + ci);
+                                break;
+                            }
+                            if (!youtubeForeground()
+                                    || CenterVideoGuard.looksLikeWatchScreen(
+                                            svc.screenClueText())) {
+                                DiagLog.log("media",
+                                        "가운데 영상 다음 후보 중단: 화면 바뀜 fg="
+                                                + currentPackageName());
+                                break;
+                            }
+                            boolean stillThere = false;
+                            for (int[] now : svc.centerVideoCandidates(videoPos)) {
+                                if (Math.abs(now[0] - c[0])
+                                            < dm.widthPixels * 0.2
+                                        && Math.abs(now[1] - c[1])
+                                            < dm.heightPixels * 0.12) {
+                                    stillThere = true; break;
+                                }
+                            }
+                            if (!stillThere) {
+                                DiagLog.log("media",
+                                        "가운데 영상 다음 후보 중단: 후보 사라짐 idx="
+                                                + ci);
+                                break;
+                            }
+                        }
                         boolean t1 = svc.tap(c[0], c[1]);
                         tapped = tapped || t1;
                         DiagLog.log("media", "가운데 영상 후보 클릭 idx=" + ci
                                 + " ok=" + t1 + " x=" + c[0] + " y=" + c[1]
-                                + " w=" + c[2] + " h=" + c[3]);
-                        if (!play) break;
+                                + " w=" + c[2] + " h=" + c[3]
+                                + " safe=" + safe);
+                        if (!play) {
+                            Thread.sleep(700);
+                            if (!youtubeForeground()) leftYouTube = true;
+                            break;
+                        }
                         long dl = System.currentTimeMillis() + 2500;
                         while (System.currentTimeMillis() < dl) {
                             Thread.sleep(400);
-                            if (otherMediaPlayingRaw()) { playingNow = true; break; }
+                            if (otherMediaPlayingRaw()) {
+                                playingNow = true; break;
+                            }
+                            // 8.9: 클릭 후 유튜브가 아니면 광고/외부
+                            // 링크로 넘어간 것. 즉시 중단한다.
+                            if (!youtubeForeground()) {
+                                leftYouTube = true; break;
+                            }
                         }
                         DiagLog.log("media", "가운데 영상 후보 재생 확인 idx="
-                                + ci + " playing=" + playingNow);
-                        if (!playingNow && ci + 1 < cands.size()) {
+                                + ci + " playing=" + playingNow
+                                + " fg=" + currentPackageName());
+                        if (!playingNow && !leftYouTube
+                                && ci + 1 < cands.size()
+                                && youtubeForeground()
+                                && !CenterVideoGuard.looksLikeWatchScreen(
+                                        svc.screenClueText())) {
                             // 다음 후보로 넘어가기 전 재생 키 한 번
                             MediaControl.send(this, MediaControl.PLAY);
                             Thread.sleep(700);
                             playingNow = otherMediaPlayingRaw();
+                            if (!youtubeForeground()) leftYouTube = true;
                         }
                     }
-                    if (!tapped) {
+                    if (leftYouTube) {
+                        // 8.9: 유튜브 밖으로 나갔으면 뒤로 가서
+                        // 돌아오고, 다음 후보/재생 키는 보내지 않는다.
+                        String leftPkg = currentPackageName();
+                        boolean back = svc.pressBack();
+                        Thread.sleep(900);
+                        DiagLog.log("media",
+                                "가운데 영상 유튜브 이탈 중단 leftPkg=" + leftPkg
+                                        + " back=" + back
+                                        + " fg=" + currentPackageName());
+                        failReason = t("center_video_left");
+                    } else if (failReason == null && !tapped
+                            && !cands.isEmpty()) {
                         failReason = t("center_video_fail_tap");
                     } else if (play && playingNow) {
                         ok = true;
-                    } else if (play) {
+                    } else if (play && failReason == null) {
+
                         // 3) 재생 시작 확인 후에만 완료.
                         // 7.6: 클릭 후에도 playing=false면 재생 키를
                         // 간격을 두고 추가 전송하고, 그래도 안 되면
@@ -4766,14 +4845,31 @@ public class MainActivity extends Activity {
                         boolean playing = false;
                         for (int step = 0; step < 6 && !playing; step++) {
                             Thread.sleep(step == 0 ? 900 : 1100);
+                            // 8.9: 유튜브 밖이면 재생 키/재클릭 중단+복귀
+                            if (!youtubeForeground()) {
+                                String leftPkg = currentPackageName();
+                                boolean back = svc.pressBack();
+                                Thread.sleep(900);
+                                DiagLog.log("media",
+                                        "가운데 영상 유튜브 이탈 중단(재생 확인) leftPkg="
+                                                + leftPkg + " back=" + back
+                                                + " fg=" + currentPackageName());
+                                failReason = t("center_video_left");
+                                break;
+                            }
                             playing = otherMediaPlayingRaw();
                             DiagLog.log("media", "가운데 영상 재생 확인 step="
                                     + step + " playing=" + playing);
                             if (playing) break;
                             if (step == 3) {
-                                boolean retap = svc.tap(cands.get(0)[0], cands.get(0)[1]);
+                                // 8.9: 피드 후보 좌표 재클릭 금지.
+                                // 지금 플레이어 표면 중앙만 다시 누른다.
+                                int[] surf = svc.youtubePauseSurface();
+                                boolean retap = svc.tap(surf[1], surf[2]);
                                 DiagLog.log("media",
-                                        "가운데 영상 재클릭 ok=" + retap);
+                                        "가운데 영상 플레이어 재클릭 ok=" + retap
+                                                + " x=" + surf[1]
+                                                + " y=" + surf[2]);
                             } else {
                                 MediaControl.send(this, MediaControl.PLAY);
                                 DiagLog.log("media",
@@ -4781,15 +4877,18 @@ public class MainActivity extends Activity {
                                                 + step);
                             }
                         }
-                        if (!playing) {
+                        if (!playing && failReason == null) {
                             Thread.sleep(900);
-                            playing = otherMediaPlayingRaw();
+                            playing = otherMediaPlayingRaw()
+                                    && youtubeForeground();
                             DiagLog.log("media", "가운데 영상 최종 재생 확인 playing="
-                                    + playing);
+                                    + playing + " fg=" + currentPackageName());
                         }
-                        if (playing) ok = true;
-                        else failReason = t("center_video_fail_play");
-                    } else {
+                        if (playing && failReason == null) ok = true;
+                        else if (failReason == null) {
+                            failReason = t("center_video_fail_play");
+                        }
+                    } else if (failReason == null) {
                         Thread.sleep(700);
                         ok = youtubeForeground();
                         if (!ok) failReason = t("center_video_fail_open");
@@ -6371,9 +6470,36 @@ public class MainActivity extends Activity {
                 continue;
             }
             if ("click".equals(type) || "long_click".equals(type)) {
+                String clickLabel =
+                        svc.nodeLabel(action.optInt("index", -1));
                 DiagLog.log("agent", "클릭 대상 확인 label=\""
-                        + svc.nodeLabel(action.optInt("index", -1))
-                        + "\" goal=" + goal);
+                        + clickLabel + "\" goal=" + goal);
+                // 8.9 추가 지시: 커서는 광고를 클릭하지 않는다.
+                // 유튜브에서 광고/쇼핑 단서 요소를 고르면 차단하고
+                // 영상 요소를 다시 고르게 한다 (광고를 명시한 경우 제외).
+                if (youtubeForeground()
+                        && CenterVideoGuard.isAdOrShopping(clickLabel)
+                        && !containsAnyLower(goal, "광고", "sponsored")) {
+                    DiagLog.log("agent", "광고 클릭 차단 label=\""
+                            + CenterVideoGuard.summarize(clickLabel, 120)
+                            + "\" goal=" + goal);
+                    history.append(" (차단됨: 그 요소는 광고/쇼핑 링크야. "
+                            + "광고가 아닌 영상 요소 번호를 다시 골라); ");
+                    Thread.sleep(200);
+                    continue;
+                }
+            }
+            // 8.9: 영상 재생 지시에서 좌표 클릭은 대상이 광고인지
+            // 확인할 수 없어 차단한다. 번호 요소/가운데 영상 경로만.
+            if (isVideoPlayGoal(goal) && youtubeForeground()
+                    && ("click_xy".equals(type)
+                        || "long_click_xy".equals(type))) {
+                DiagLog.log("agent", "영상 재생 좌표 클릭 차단 type=" + type
+                        + " goal=" + goal);
+                history.append(" (차단됨: 좌표 클릭은 광고일 수 있어. "
+                        + "영상 요소 번호로 클릭하거나 media_play 해); ");
+                Thread.sleep(200);
+                continue;
             }
             // 8.5: 명시 받아쓰기/검색/전송 지시가 아니면 에이전트의
             // 입력·전송 동작 금지. 오인식이 검색창 입력으로 번진 사례 방지.
