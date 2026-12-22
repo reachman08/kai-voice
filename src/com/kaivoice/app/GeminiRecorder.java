@@ -135,6 +135,23 @@ public class GeminiRecorder {
                                          Runnable onSpeechOnset,
                                          boolean ownVoiceOnly,
                                          boolean mediaPlayingAtStart) {
+        return recordUtterance(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
+                targetPitch, listener, onSpeechOnset, ownVoiceOnly,
+                mediaPlayingAtStart, 0);
+    }
+
+    /**
+     * 9.1: 명시 재생 직후에는 영상 소리 onset을 onsetIgnoreMs 동안
+     * 무시하고 배경 기준선만 학습한다. 주인 음높이와 맞는 소리만
+     * 그 시간에도 말 시작으로 인정한다.
+     */
+    public static Result recordUtterance(AtomicBoolean stop, long waitSpeechMs,
+                                         long maxRecordMs, long silenceEndMs,
+                                         float targetPitch, LevelListener listener,
+                                         Runnable onSpeechOnset,
+                                         boolean ownVoiceOnly,
+                                         boolean mediaPlayingAtStart,
+                                         long onsetIgnoreMs) {
         // VOICE_COMMUNICATION은 통화용 잡음 억제/에코 제거가 걸린 소스라
         // 가까운 목소리를 살리는 데 유리하다. 기기마다 음량이 작을 수 있어
         // 마이크 자체가 안 열리면 다음 소스로 재시도한다.
@@ -146,7 +163,7 @@ public class GeminiRecorder {
         for (int source : sources) {
             Result r = recordOnce(stop, waitSpeechMs, maxRecordMs, silenceEndMs,
                     targetPitch, listener, source, onSpeechOnset, ownVoiceOnly,
-                    mediaPlayingAtStart);
+                    mediaPlayingAtStart, onsetIgnoreMs);
             if (r.error == OK || r.error == NO_SPEECH || r.error == STOPPED) return r;
             if (best == null || r.maxRms > best.maxRms) best = r;
             if (stop != null && stop.get()) break;
@@ -161,7 +178,8 @@ public class GeminiRecorder {
                                      float targetPitch, LevelListener listener,
                                      int source, Runnable onSpeechOnset,
                                      boolean ownVoiceOnly,
-                                     boolean mediaPlayingAtStart) {
+                                     boolean mediaPlayingAtStart,
+                                     long onsetIgnoreMs) {
         Result result = new Result();
         result.source = source;
         result.mediaPlayingAtStart = mediaPlayingAtStart;
@@ -288,17 +306,16 @@ public class GeminiRecorder {
                     while (preRoll.size() > preRollFrames) preRoll.removeFirst();
                     waitedMs += frameMs;
                     boolean baselineWarmup = mediaPlayingAtStart
-                            && waitedMs <= baselineWarmupMs;
+                            && (waitedMs <= baselineWarmupMs
+                                || waitedMs <= onsetIgnoreMs);
                     if (baselineWarmup) {
                         // 첫 1.2초는 영상 소리 수준을 학습한다. 이 구간에서는
                         // 등록 음높이와 맞는 근접 음성만 예외로 onset을 허용한다.
                         boolean pitchCandidate = false;
                         if (loud && targetPitch > 0 && waitedMs % 200 == 0) {
                             VoicePrint.Result cand = analyzePreRoll(preRoll, targetPitch);
-                            pitchCandidate = cand.matchedFrames >= 2
-                                    || (cand.pitch > 0
-                                        && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 4.0
-                                        && cand.matchedFrames >= 1);
+                            pitchCandidate = OnsetPauseGuard.pitchMatches(
+                                    targetPitch, cand.pitch, cand.matchedFrames);
                         }
                         if (!pitchCandidate) {
                             baseline = baseline * 0.88
@@ -341,15 +358,13 @@ public class GeminiRecorder {
                         boolean pitchMatch = false;
                         if (targetPitch > 0) {
                             VoicePrint.Result cand = analyzePreRoll(preRoll, targetPitch);
-                            pitchMatch = cand.matchedFrames >= 2
-                                    || (cand.pitch > 0
-                                        && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 4.0
-                                        && cand.matchedFrames >= 1);
+                            pitchMatch = OnsetPauseGuard.pitchMatches(
+                                    targetPitch, cand.pitch, cand.matchedFrames);
                         }
-                        boolean veryProximal = rms >= Math.max(0.075, baseline * 2.6)
-                                && rms >= baseline * 2.4;
-                        boolean pauseNow = mediaPlayingAtStart
-                                && (pitchMatch || veryProximal);
+                        // 9.1: 큰 소리(onset/근접 음량)만으로는 일시정지
+                        // 금지. 영상 소리 자체가 크게 들려도 주인 음높이
+                        // 증거가 없으면 영상은 계속 재생된다.
+                        boolean pauseNow = mediaPlayingAtStart && pitchMatch;
                         if (mediaPlayingAtStart && !pauseNow) {
                             otherSoundCandidates++;
                             pendingOwnerPause = true;
@@ -386,14 +401,10 @@ public class GeminiRecorder {
                     System.arraycopy(allSamples, allSamples.length - recent,
                             samples, 0, recent);
                     VoicePrint.analyze(samples, samples.length, cand, targetPitch);
-                    boolean pitchMatch = targetPitch > 0
-                            && (cand.matchedFrames >= 2
-                                || (cand.pitch > 0
-                                    && VoicePrint.semitoneDiff(targetPitch, cand.pitch) <= 4.0
-                                    && cand.matchedFrames >= 1));
-                    boolean veryProximal = rms >= Math.max(0.075, onsetBaseline * 2.6)
-                            && rms >= onsetBaseline * 2.4;
-                    if (pitchMatch || veryProximal) {
+                    boolean pitchMatch = OnsetPauseGuard.pitchMatches(
+                            targetPitch, cand.pitch, cand.matchedFrames);
+                    // 9.1: 뒤늦게 확인돼도 음높이 증거가 있을 때만 멈춘다.
+                    if (pitchMatch) {
                         pendingOwnerPause = false;
                         if (onSpeechOnset != null) {
                             try { onSpeechOnset.run(); } catch (Exception ignored) { }
@@ -520,12 +531,13 @@ public class GeminiRecorder {
         result.peakRatio = (float) (result.maxRms / baseline);
         double pitchDiff = (targetPitch > 0 && result.pitch > 0)
                 ? VoicePrint.semitoneDiff(targetPitch, result.pitch) : -1;
-        result.pitchEvidence = targetPitch > 0
-                && (result.matchedPitchFrames >= 2
-                    || (pitchDiff >= 0 && pitchDiff <= 4.0
-                        && result.matchedPitchFrames >= 1));
-        boolean pitchMismatch = targetPitch > 0 && pitchDiff > 6.0
-                && result.matchedPitchFrames == 0;
+        // 9.1: matchedFrames는 6반음 이내 프레임 수라 영상 소리
+        // (등록 114Hz 대비 150~158Hz, 4.7~5.7반음)도 많이 잡힌다.
+        // 중앙 음높이 차이가 기준 안일 때만 주인 증거로 본다.
+        result.pitchEvidence = OnsetPauseGuard.pitchMatches(
+                targetPitch, result.pitch, result.matchedPitchFrames);
+        boolean pitchMismatch = OnsetPauseGuard.pitchMismatch(
+                targetPitch, result.pitch);
         // onset 기준을 넘었다는 것만으로는 부족하다. 갑자기 커진 영상
         // 대사도 onset이 되기 때문이다. 미디어 중에는 그보다 뚜렷한
         // 근접 급증이나 등록 음높이 일치가 있어야 한다.

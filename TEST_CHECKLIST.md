@@ -329,3 +329,40 @@ plainly what is unverified — do not send silently.
 - [ ] Real-device check needed: YouTube "위로 올려" is heard and
       scrolls up; "조금만 내려/올려" moves visibly less than normal.
       (Not tested on a real device by the builder.)
+
+## 9.1 additions (video-sound onset pause fix, 2026-12-22 log)
+- [ ] Onset alone never pauses: loud video sound (pitch 150~158Hz
+      vs enrolled 114Hz, diff 4.7~5.7 semitones) does not pause
+      playback; only owner-pitch evidence (diff <=3.5 semitones with
+      >=2 matched frames, or <=2.5 with >=1) allows onset pause.
+      Very-proximal volume alone no longer pauses.
+- [ ] Pitch evidence uses median pitch diff, not matched-frame count
+      alone (matched = within 6 semitones, so video voices match
+      many frames); diff >4.0 semitones is pitchMismatch and the
+      utterance is not executed as an owner command.
+- [ ] Empty transcription / no command (noCommand,
+      weakOwnerEvidence, noSpeech, recognizerEmpty,
+      pauseProbeNotPause, transcribeError/Quota) auto-resumes media
+      that was playing before the listen pause (PLAY key, then
+      center tap only if still paused in YouTube); explicit pause,
+      app move, scroll and other real commands do not auto-resume,
+      and neither does an active YouTube paused-hold.
+- [ ] For 6s after explicit play is confirmed (center video, media
+      command, agent media_play, auto-resume), video-sound onset is
+      ignored: recorder learns baseline during the grace (owner-pitch
+      speech still starts), and pauseMediaForListening blocks with
+      `onset 일시정지 차단 reason=playGrace`. A spoken "일시정지"
+      in the grace still pauses via the explicit command path.
+- [ ] Video volume: if media volume is >=70% at explicit play, or
+      video sound is captured very loud on the mic (maxRms >=0.20
+      with pitch mismatch), media volume is lowered to 40%
+      (`영상 볼륨 40%로 내림` log + bubble); already <=40% is left
+      alone, and normal volume is not changed.
+- [ ] Unit tests: OnsetPauseGuard pitch match/mismatch (114 vs
+      107/126 owner, 150/158 video), grace window/remaining,
+      shouldPauseOnOnset, shouldAutoResume reasons, volume
+      lower/step calculation pass.
+- [ ] Real-device check needed: say "영상 재생" once; video keeps
+      playing past 2s without pausing; diagnostic log shows no
+      speechOnset pause from video sound. (Not tested on a real
+      device by the builder.)

@@ -233,6 +233,9 @@ public class MainActivity extends Activity {
     private volatile long mediaListenPausedAt = 0;
     private volatile String mediaListenPauseReason = "";
     private volatile boolean mediaSuppressAutoResume = false;
+    // 9.1: 명시 재생이 확인된 시각. 직후 일정 시간은 영상 소리
+    // onset을 무시해, 재생한 영상이 스스로 일시정지되지 않게 한다.
+    private volatile long lastExplicitPlayAt = 0;
     // 6.8: 유튜브를 열면 어떤 영상이든 일시정지 상태로 둔다.
     // 사용자가 "재생해줘"라고 지시할 때만 재생한다. hold 기간 동안
     // 자동재생이 시작되면 눌러서 멈추고, 자동 재개도 하지 않는다.
@@ -2336,6 +2339,56 @@ public class MainActivity extends Activity {
      * 듣기 시작, 무음, 영상 대사만으로는 절대 호출하지 않는다.
      * 원래 멈춰 있던 미디어는 건드리지 않는다.
      */
+    /** 명시 재생/자동 재개가 확인된 시각을 기록한다 (9.1 유예 기준) */
+    private void noteExplicitPlay(String reason) {
+        lastExplicitPlayAt = System.currentTimeMillis();
+        ui.postDelayed(() -> lowerVideoVolumeTo40(reason, false), 600);
+        DiagLog.log("media", "명시 재생 기록 reason=" + reason
+                + " onsetIgnoreMs=" + OnsetPauseGuard.PLAY_GRACE_MS);
+    }
+
+    /**
+     * 9.1 추가: 영상 볼륨이 높으면 미디어 볼륨을 40%로 내린다.
+     * 시스템 볼륨이 70% 이상이거나, 마이크에 영상 소리가 아주
+     * 크게 잡힐 때만 동작한다. 이미 40% 이하면 건드리지 않는다.
+     */
+    private void lowerVideoVolumeTo40(String reason, boolean force) {
+        if (audioManager == null) return;
+        try {
+            int max = audioManager.getStreamMaxVolume(
+                    AudioManager.STREAM_MUSIC);
+            int cur = audioManager.getStreamVolume(
+                    AudioManager.STREAM_MUSIC);
+            if (max <= 0) return;
+            int percent = Math.round(cur * 100f / max);
+            if (!force && !OnsetPauseGuard.shouldLowerVolume(percent)) {
+                DiagLog.log("media", "볼륨 유지 reason=" + reason
+                        + " percent=" + percent);
+                return;
+            }
+            int target = OnsetPauseGuard.volumeStepForPercent(max,
+                    OnsetPauseGuard.TARGET_VOLUME_PERCENT);
+            if (cur <= target) {
+                DiagLog.log("media", "볼륨 이미 낮음 reason=" + reason
+                        + " percent=" + percent);
+                return;
+            }
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC,
+                    target, 0);
+            DiagLog.log("media", "영상 볼륨 40%로 내림 reason=" + reason
+                    + " fromPercent=" + percent + " step=" + target
+                    + "/" + max);
+            addBubble("영상 볼륨이 높아서 40으로 내렸어요.", false);
+        } catch (Exception e) {
+            DiagLog.log("media", "볼륨 내리기 실패: " + e.getMessage());
+        }
+    }
+
+    private long msSinceExplicitPlay() {
+        return lastExplicitPlayAt > 0
+                ? System.currentTimeMillis() - lastExplicitPlayAt : -1;
+    }
+
     private boolean pauseMediaForListening(String reason) {
         if (!"speechOnset".equals(reason)) {
             DiagLog.log("media", "일시정지 차단 reason=" + reason
@@ -2343,18 +2396,25 @@ public class MainActivity extends Activity {
             return false;
         }
         if (mediaPausedForListen.get()) return true;
+        // 9.1: 재생 직후 유예 시간에는 영상 소리 onset으로 멈추지
+        // 않는다. 녹음기가 주인 음높이를 확인해 호출했어도 마찬가지다.
+        // (그 사이 "일시정지"라고 말하면 전사 뒤 명시 명령으로 멈춘다.)
+        long sincePlay = msSinceExplicitPlay();
+        if (OnsetPauseGuard.inPlayGrace(sincePlay)) {
+            DiagLog.log("media", "onset 일시정지 차단 reason=playGrace"
+                    + " sincePlayMs=" + sincePlay);
+            return false;
+        }
         boolean playing = otherMediaPlaying();
         mediaWasPlayingBeforeListenPause = playing;
         if (!playing) {
             DiagLog.log("media", "onset 일시정지 안 함 wasPlaying=false");
             return false;
         }
-        // 6.9: 유튜브에서는 onset 일시정지 뒤 자동 재개를 하지 않는다.
-        if (!youtubeHoldActive() && !youtubeForeground()) {
-            mediaSuppressAutoResume = false;
-        } else {
-            mediaSuppressAutoResume = true;
-        }
+        // 9.1: 자동 재개 여부는 종료 이유(빈 전사/명령 없음인지)로
+        // finishListenMedia에서 정한다. 유튜브 화면이라는 이유만으로
+        // 막으면 영상 소리에 멈춘 영상이 멈춘 채 남는다.
+        mediaSuppressAutoResume = youtubeHoldActive();
         // 8.2: 쇼츠/전체화면은 중앙 탭, 일반은 미디어 키로 한 번만.
         requestPauseOnce("speechOnset", false, null);
         mediaPausedForListen.set(true);
@@ -2373,27 +2433,46 @@ public class MainActivity extends Activity {
     private void finishListenMedia(String reason) {
         if (!mediaPausedForListen.getAndSet(false)) return;
         boolean wasPlaying = mediaWasPlayingBeforeListenPause;
-        // 6.8/6.9: 유튜브 일시정지 유지 중이거나 유튜브 화면이면
-        // 자동 재개하지 않는다. 유지가 만료된 뒤 재개 키가 나가
-        // 영상이 스스로 재생되는 일을 막는다. 재생은 명시 지시만.
-        boolean suppress = mediaSuppressAutoResume || youtubeHoldActive()
-                || youtubePausedHold.get() || youtubeForeground();
+        boolean holdActive = youtubeHoldActive() || youtubePausedHold.get();
+        boolean suppress = mediaSuppressAutoResume || holdActive;
         mediaWasPlayingBeforeListenPause = false;
         mediaSuppressAutoResume = false;
         long heldMs = mediaListenPausedAt > 0
                 ? System.currentTimeMillis() - mediaListenPausedAt : -1;
-        if (suppress || !wasPlaying) {
-            DiagLog.log("media", "자동 재개 안 함 reason=" + reason
+        // 9.1: 빈 전사/명령 없음으로 끝났으면, 듣기 위해 멈췄던
+        // 영상을 원래 재생 중이었을 때 자동으로 다시 재생한다.
+        // 명시 일시정지·앱 이동·스크롤 같은 실제 명령 뒤에는
+        // 재개하지 않고, 유튜브 일시정지 유지 중에도 재개하지 않는다.
+        if (!suppress && OnsetPauseGuard.shouldAutoResume(
+                reason, wasPlaying, holdActive)) {
+            DiagLog.log("media", "자동 재개 reason=" + reason
                     + " pauseReason=" + mediaListenPauseReason
-                    + " wasPlaying=" + wasPlaying
-                    + " suppress=" + suppress + " heldMs=" + heldMs);
+                    + " heldMs=" + heldMs);
+            noteExplicitPlay("autoResume:" + reason);
+            new Thread(() -> {
+                if (otherMediaPlayingRaw()) return;
+                MediaControl.send(this, MediaControl.PLAY);
+                try { Thread.sleep(700); } catch (InterruptedException ignored) { }
+                if (!otherMediaPlayingRaw()) {
+                    // 쇼츠/전체화면처럼 키로 안 풀리면 중앙 탭 한 번.
+                    // 재생 중이면 탭이 토글해 멈추므로 상태 확인 뒤에만.
+                    PilotAccessibilityService svc =
+                            PilotAccessibilityService.instance;
+                    if (svc != null && youtubeForeground()) {
+                        int[] surf = svc.youtubePauseSurface();
+                        boolean tapped = svc.tap(surf[1], surf[2]);
+                        DiagLog.log("media", "자동 재개 중앙 탭 ok=" + tapped);
+                    }
+                }
+                DiagLog.log("media", "자동 재개 확인 playing="
+                        + otherMediaPlayingRaw());
+            }).start();
             return;
         }
-        // 7.1: 재생은 사용자가 명시적으로 지시한 경우에만 한다.
-        // 듣기 위해 멈췄던 미디어를 자동으로 다시 재생하지 않는다.
-        DiagLog.log("media", "자동 재생 안 함(명시 지시 없음) reason=" + reason
+        DiagLog.log("media", "자동 재개 안 함 reason=" + reason
                 + " pauseReason=" + mediaListenPauseReason
-                + " heldMs=" + heldMs);
+                + " wasPlaying=" + wasPlaying
+                + " suppress=" + suppress + " heldMs=" + heldMs);
     }
 
     private void ttsFinished() {
@@ -3301,7 +3380,9 @@ public class MainActivity extends Activity {
                         setEqLevel01(level, rms);
                     },
                     () -> pauseMediaForListening("speechOnset"),
-                    ownVoiceOnly(), mediaPlayingAtStart);
+                    ownVoiceOnly(), mediaPlayingAtStart,
+                    OnsetPauseGuard.playGraceRemainingMs(
+                            msSinceExplicitPlay()));
             listening.set(false);
             asrSessionActive.set(false);
             handleRecordedUtterance(apiKey, r, confirming);
@@ -3389,6 +3470,14 @@ public class MainActivity extends Activity {
                     + " validFrames=" + r.validPitchFrames
                     + " ownerEvidence=" + r.ownerEvidence
                     + " evidenceReason=" + r.evidenceReason);
+        }
+        // 9.1 추가: 마이크에 영상 소리가 아주 크게 잡히고 주인
+        // 음높이와 다르면, 영상 볼륨이 높은 것으로 보고 40%로 내린다.
+        if (OnsetPauseGuard.isLoudVideoSound(r.mediaPlayingAtStart,
+                r.maxRms, OnsetPauseGuard.pitchMismatch(
+                        enrolledPitch(), r.pitch))) {
+            lowerVideoVolumeTo40("loudVideoMic maxRms="
+                    + String.format(Locale.US, "%.3f", r.maxRms), true);
         }
         if (!r.mediaPlayingAtStart && !mediaPausedForListen.get()
                 && otherMediaPlaying()
@@ -4906,6 +4995,7 @@ public class MainActivity extends Activity {
             }
             running.set(false);
             final boolean finalOk = ok;
+            if (ok && play) noteExplicitPlay("centerVideo");
             if (ok) recordAppCommand(goal);
             String msg = ok ? t(play ? "center_video_played"
                     : "center_video_opened")
@@ -5382,11 +5472,16 @@ public class MainActivity extends Activity {
                         // 7.1: 그 사이 일시정지 유지가 걸렸으면 재생하지 않는다.
                         if (!youtubeHoldActive() && !youtubePausedHold.get()) {
                             MediaControl.send(this, MediaControl.PLAY);
+                            noteExplicitPlay("mediaCommandYouTube");
                         }
                         finishListenMedia("mediaPlaySent");
                     }, 2500);
                     msg = "유튜브를 열고 재생할게요.";
-                } else { MediaControl.send(this, cmd); msg = "재생할게요."; }
+                } else {
+                    MediaControl.send(this, cmd);
+                    noteExplicitPlay("mediaCommand");
+                    msg = "재생할게요.";
+                }
                 break;
             case MediaControl.NEXT:
                 mediaSuppressAutoResume = mediaPausedForListen.get();
@@ -6641,7 +6736,9 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 clearYouTubePausedHold("agentMediaPlay");
-                MediaControl.send(this, MediaControl.PLAY); return true;
+                MediaControl.send(this, MediaControl.PLAY);
+                noteExplicitPlay("agentMediaPlay");
+                return true;
             case "media_pause":
                 mediaSuppressAutoResume = true;
                 if (youtubeForeground() || isYouTubeGoal(currentGoal)) {
