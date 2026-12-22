@@ -303,3 +303,29 @@ plainly what is unverified — do not send silently.
       card near center does not open AliExpress/shopping; normal
       center video still plays; diagnostic log shows candidate
       labels. (Not tested on a real device by the builder.)
+
+## 9.0 additions (scroll up recognition + small scroll, 2026-12-22)
+- [ ] "위로 올려" / "위로 올려줘" / "화면 위로 올려주세요" scroll up
+      locally exactly once per utterance; transcription/correction
+      hints (Gemini + Groq Whisper + phone recognizer biasing) carry
+      위로 올려/위로 올려줘 alongside 아래로 내려줘, and KoreanFix
+      repairs 위로 올러줘-type misrecognitions.
+- [ ] "조금만 내려" / "조금만 올려" / "살짝 내려줘" / "살짝 올려줘"
+      scroll only ~15% of screen height (normal scroll stays ~45%);
+      completion bubble says 조금만 내렸어요/올렸어요.
+- [ ] Small scroll combines with count: "조금만 두번 내려",
+      "조금만 세번 올려" move ~15% each time, exactly the spoken
+      count; diagnostic log shows small=true fraction=0.15 count.
+- [ ] Agent-path scroll (scroll_down/scroll_up/swipe/vertical
+      swipe_xy) also respects the small fraction and direction;
+      a vertical swipe_xy opposite to the spoken direction is blocked.
+- [ ] "조금만 기다렸다 아래로 내려" is a normal scroll (기다림의
+      조금만은 작은 이동이 아님); volume/brightness/photo-upload
+      "올려줘" is not treated as screen scroll; "내려가자/올려가자"
+      conversation still does not scroll.
+- [ ] Unit tests: ScrollIntent direction/small/fraction, count
+      combination, volume/upload/conversation exclusions, and
+      KoreanFix scroll variants pass (31 checks).
+- [ ] Real-device check needed: YouTube "위로 올려" is heard and
+      scrolls up; "조금만 내려/올려" moves visibly less than normal.
+      (Not tested on a real device by the builder.)

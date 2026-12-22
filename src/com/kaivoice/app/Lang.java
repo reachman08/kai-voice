@@ -91,7 +91,11 @@ public class Lang {
         BIAS.put("ko", new String[]{"일시정지","일시정지해줘","멈춰","정지","유튜브","카카오톡","네이버","구글","크롬","라인","설정","열어줘","닫아줘",
             "검색해줘","재생해줘","멈춰줘","보여줘","전화해줘","메시지","사진","음악","동영상","볼륨","밝기",
             // 8.1: 한국어 명령 어휘/횟수 표현 힌트 강화
-            "검색창","아래로 내려","위로 올려","두번","세번","두 칸","세 칸","홈 화면","뒤로 가기",
+            "검색창","아래로 내려","아래로 내려줘","위로 올려","위로 올려줘",
+            "조금만 내려","조금만 올려","살짝 내려","살짝 올려",
+            "조금만 내려줘","조금만 올려줘","살짝 내려줘","살짝 올려줘",
+            "위로 조금만 올려","아래로 조금만 내려",
+            "두번","세번","두 칸","세 칸","홈 화면","뒤로 가기",
             "스킵 버튼","가운데 영상","앞에 보이는 화면","스크롤",
             "종료","그만","예","아니오","결제","구매","삭제","전송","보내기","송금"});
         BIAS.put("en", new String[]{"open","close","search","play","pause","stop","show me","call","message",
@@ -780,6 +784,24 @@ public class Lang {
         put("ja","scroll_up_done_n","%d回上にスクロールしました。");
         put("my","scroll_down_done_n","%d ကြိမ် အောက်သို့ ဆွဲချပြီးပါပြီ။");
         put("my","scroll_up_done_n","%d ကြိမ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။");
+
+        // 9.0: 조금만/살짝 스크롤 완료 (실제 이동량을 그대로 표시)
+        put("ko","scroll_down_small_done","조금만 내렸어요. 더 내리려면 다시 말씀해 주세요.");
+        put("ko","scroll_up_small_done","조금만 올렸어요. 더 올리려면 다시 말씀해 주세요.");
+        put("en","scroll_down_small_done","Scrolled down a little. Say it again to scroll more.");
+        put("en","scroll_up_small_done","Scrolled up a little. Say it again to scroll more.");
+        put("ja","scroll_down_small_done","少しだけ下にスクロールしました。もっと下げるにはもう一度言ってください。");
+        put("ja","scroll_up_small_done","少しだけ上にスクロールしました。もっと上げるにはもう一度言ってください。");
+        put("my","scroll_down_small_done","အနည်းငယ် အောက်သို့ ဆွဲချပြီးပါပြီ။ ထပ်ဆွဲချရန် ပြန်ပြောပါ။");
+        put("my","scroll_up_small_done","အနည်းငယ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။ ထပ်ဆွဲတင်ရန် ပြန်ပြောပါ။");
+        put("ko","scroll_down_small_done_n","조금씩 %d번 내렸어요.");
+        put("ko","scroll_up_small_done_n","조금씩 %d번 올렸어요.");
+        put("en","scroll_down_small_done_n","Scrolled down a little %d times.");
+        put("en","scroll_up_small_done_n","Scrolled up a little %d times.");
+        put("ja","scroll_down_small_done_n","少しずつ%d回下にスクロールしました。");
+        put("ja","scroll_up_small_done_n","少しずつ%d回上にスクロールしました。");
+        put("my","scroll_down_small_done_n","အနည်းငယ်စီ %d ကြိမ် အောက်သို့ ဆွဲချပြီးပါပြီ။");
+        put("my","scroll_up_small_done_n","အနည်းငယ်စီ %d ကြိမ် အပေါ်သို့ ဆွဲတင်ပြီးပါပြီ။");
 
         // 8.3: 무료 한도 쿨다운 (남은 시간 + 로컬 명령만 가능)
         put("ko","quota_cooldown","⏳ 무료 사용 한도를 잠시 넘었어요. 약 %s 뒤 다시 돼요. 그 동안은 일시정지·스크롤·홈·닫기만 돼요.");

@@ -3523,7 +3523,9 @@ public class MainActivity extends Activity {
                     if (!pauseProbe && "ko".equals(iso)) {
                         hint = confirming
                                 ? "예, 아니오, 네, 아니요"
-                                : "유튜브 열어줘, 아래로 두번 내려, 일시정지, "
+                                : "유튜브 열어줘, 아래로 내려줘, 위로 올려, "
+                                    + "위로 올려줘, 아래로 두번 내려, 조금만 내려, "
+                                    + "조금만 올려, 살짝 내려줘, 살짝 올려줘, 일시정지, "
                                     + "재생해줘, 홈 화면으로 가, 유튜브 닫아줘, "
                                     + "뒤로 가기, 스킵 버튼 눌러줘, 검색창";
                     }
@@ -3739,6 +3741,8 @@ public class MainActivity extends Activity {
         if (text == null) return false;
         String x = text.toLowerCase(Locale.ROOT);
         String[] words = {"열어", "검색", "재생", "멈춰", "켜줘", "꺼줘", "전화", "보내",
+                "아래로 내려", "위로 올려", "조금만 내려", "조금만 올려",
+                "살짝 내려", "살짝 올려", "스크롤",
                 "open", "search", "play", "stop", "call", "send", "turn on", "turn off",
                 "開いて", "検索", "再生", "止めて", "電話", "打开", "搜索", "播放", "停止",
                 "abre", "busca", "reproduce", "ouvre", "cherche", "öffne", "suche",
@@ -4947,7 +4951,9 @@ public class MainActivity extends Activity {
                 "앱종료", "유튜브종료", "끝내줘", "나가줘", "나가기",
                 "뒤로가", "뒤로가기", "뒤로", "홈으로", "홈화면", "홈에가",
                 "재생", "일시정지", "멈춰", "정지해", "스크롤", "내려줘",
-                "올려줘", "아래로내려", "위로올려", "열어줘", "열어주세요",
+                "올려줘", "아래로내려", "위로올려", "위로올려줘",
+                "조금만내려", "조금만올려", "살짝내려", "살짝올려",
+                "열어줘", "열어주세요",
                 "켜줘", "꺼줘", "눌러줘", "스킵", "건너뛰", "다음곡",
                 "다음영상", "이전곡", "이전영상", "검색해줘", "검색해",
                 "찾아줘", "보여줘", "틀어줘",
@@ -5447,69 +5453,9 @@ public class MainActivity extends Activity {
 
     /** 목표에 스크롤 지시가 들어 있는지: 1=아래로, -1=위로, 0=없음 */
     private int scrollDirection(String goal) {
-        if (goal == null) return 0;
-        String g = goal.toLowerCase(Locale.ROOT);
-        // 7.0: "아래로 내려", "내려", "아래로"처럼 짧게 말해도 스크롤 지시다.
-        // 예전에는 "내려줘"형만 인정해, 짧게 말하면 에이전트 루프의
-        // 스크롤 가드에 걸려 아무 작동도 하지 않았다.
-        String compact = g.replaceAll("[\\s\\p{Punct}]+", "");
-        boolean downShort = compact.contains("아래로내려")
-                || compact.contains("밑으로내려")
-                || compact.contains("아래로스크롤")
-                || compact.contains("스크롤내려")
-                || compact.contains("내려봐")
-                || compact.equals("내려") || compact.equals("아래로")
-                || compact.equals("밑으로") || compact.equals("스크롤")
-                || (compact.endsWith("내려") && compact.length() <= 20
-                    && !compact.contains("내려가"));
-        boolean upShort = compact.contains("위로올려")
-                || compact.contains("위로스크롤")
-                || compact.contains("스크롤올려")
-                || compact.contains("올려봐")
-                || compact.equals("올려") || compact.equals("위로")
-                || (compact.endsWith("올려") && compact.length() <= 20
-                    && !compact.contains("올려가"));
-        // 8.1: 횟수 표현이 붙은 형태도 스크롤 지시다.
-        // "아래로 두번", "두번 내려", "내려 두번", "위로 3번", "세번 올려",
-        // "스크롤 두번 해줘", "scroll twice" 등. 예전에는 "아래로 두번"처럼
-        // 내려/올려 동사가 없으면 방향을 못 읽어 한 번만 내리거나
-        // 아예 작동하지 않았다.
-        if (ScrollCount.hasCount(goal) && compact.length() <= 30
-                && !compact.contains("내려가") && !compact.contains("올려가")) {
-            boolean downCount = compact.contains("아래로")
-                    || compact.contains("밑으로")
-                    || compact.contains("내려")
-                    || (compact.contains("스크롤")
-                        && !compact.contains("위로") && !compact.contains("올려"))
-                    || (g.contains("scroll") && !g.contains("scroll up"));
-            boolean upCount = compact.contains("위로")
-                    || compact.contains("올려")
-                    || g.contains("scroll up");
-            if (upCount && !downCount) return -1;
-            if (downCount) return 1;
-            if (upCount) return -1;
-        }
-        if (upShort && !downShort) return -1;
-        if (downShort) return 1;
-        // 6.7: "아래로 내려가자" 같은 대화가 아니라 명시적 스크롤 지시만 인정한다.
-        String[] down = {"아래로 내려줘", "아래로 내려주세요", "내려줘", "내려주세요",
-                "내려라", "밑으로 내려줘", "스크롤 내려줘", "스크롤해줘",
-                "스크롤다운해줘", "scroll down", "please scroll",
-                "下にスクロールして", "スクロールして", "向下滚动", "往下滚动",
-                "desplaza hacia abajo", "descends", "nach unten scrollen",
-                "прокрути вниз", "नीचे स्क्रोल", "cuộn xuống",
-                "gulir ke bawah", "เลื่อนลง", "အောက်သို့ ရွှေ့ပါ",
-                "aşağı kaydır"};
-        String[] up = {"위로 올려줘", "위로 올려주세요", "올려줘", "올려주세요",
-                "올려라", "스크롤 올려줘", "스크롤업해줘",
-                "scroll up", "上にスクロールして", "向上滚动", "往上滚动",
-                "desplaza hacia arriba", "monte", "nach oben scrollen",
-                "прокрути вверх", "ऊपर स्क्रोल", "cuộn lên",
-                "gulir ke atas", "เลื่อนขึ้น", "အပေါ်သို့ ရွှေ့ပါ",
-                "yukarı kaydır"};
-        for (String w : up) if (g.contains(w)) return -1;
-        for (String w : down) if (g.contains(w)) return 1;
-        return 0;
+        // 9.0: 위로 올려 변형과 조금만/살짝 판정은 ScrollIntent에서
+        // 한곳으로 모아 전사 교정 뒤 로컬 실행까지 같은 기준을 쓴다.
+        return ScrollIntent.direction(goal);
     }
 
     /**
@@ -5520,7 +5466,8 @@ public class MainActivity extends Activity {
         if (scrollDirection(goal) == 0) return false;
         String g = goal.toLowerCase(Locale.ROOT);
         String[] other = {"열어", "열고", "검색", "찾아", "눌러", "재생", "틀어",
-                "켜줘", "꺼줘", "닫아", "보여줘", "open", "search", "play",
+                "켜줘", "꺼줘", "닫아", "보여줘", "사진", "파일", "업로드",
+                "볼륨", "음량", "밝기", "open", "search", "play",
                 "click", "tap", "開いて", "検索", "再生", "打开", "搜索", "播放"};
         for (String w : other) if (g.contains(w)) return false;
         return g.length() <= 40;
@@ -5528,12 +5475,24 @@ public class MainActivity extends Activity {
 
     /** 8.1: 스크롤 완료 말풍선. 실제로 실행한 횟수를 그대로 표시한다. */
     private String scrollDoneMessage(boolean forward, int doneCount) {
+        return scrollDoneMessage(forward, doneCount, false);
+    }
+
+    /** 9.0: 조금만/살짝이면 이동량도 완료 말풍선에 그대로 표시한다. */
+    private String scrollDoneMessage(boolean forward, int doneCount,
+                                     boolean small) {
         if (doneCount <= 1) {
+            if (small) {
+                return t(forward ? "scroll_down_small_done"
+                        : "scroll_up_small_done");
+            }
             return t(forward ? "scroll_down_done" : "scroll_up_done");
         }
-        return String.format(Locale.getDefault(),
-                t(forward ? "scroll_down_done_n" : "scroll_up_done_n"),
-                doneCount);
+        String key = small
+                ? (forward ? "scroll_down_small_done_n"
+                        : "scroll_up_small_done_n")
+                : (forward ? "scroll_down_done_n" : "scroll_up_done_n");
+        return String.format(Locale.getDefault(), t(key), doneCount);
     }
 
     private boolean isScrollAction(String type, JSONObject a) {
@@ -5978,6 +5937,8 @@ public class MainActivity extends Activity {
             return;
         }
         boolean forward = scrollDirection(goal) > 0;
+        boolean small = ScrollIntent.isSmall(goal);
+        float fraction = ScrollIntent.fraction(goal);
         int count = ScrollCount.parse(goal);
         int requested = ScrollCount.parseRequested(goal);
         stopRequested.set(false);
@@ -5988,6 +5949,7 @@ public class MainActivity extends Activity {
         setStatus(t("running"));
         appendLog("↕ " + goal);
         DiagLog.log("scroll", "순수 스크롤 명령 forward=" + forward
+                + " small=" + small + " fraction=" + fraction
                 + " count=" + count + " requested=" + requested + ": " + goal);
         new Thread(() -> {
             int doneCount = 0;
@@ -5998,7 +5960,7 @@ public class MainActivity extends Activity {
                             + "/" + count);
                     break;
                 }
-                if (svc.scrollOnce(forward)) {
+                if (svc.scrollOnce(forward, fraction)) {
                     doneCount++;
                     failStreak = 0;
                 } else {
@@ -6024,7 +5986,7 @@ public class MainActivity extends Activity {
             boolean ok = doneCount > 0;
             if (ok) recordAppCommand(goal);
             running.set(false);
-            String msg = ok ? scrollDoneMessage(forward, doneCount)
+            String msg = ok ? scrollDoneMessage(forward, doneCount, small)
                     : "❌ " + t("not_heard");
             ui.post(() -> {
                 setStatus(msg);
@@ -6292,7 +6254,7 @@ public class MainActivity extends Activity {
                 if (blockedScrollCount >= 2) {
                     return scrollCount >= 1
                             ? scrollDoneMessage(scrollDirection(goal) > 0,
-                                    scrollCount)
+                                    scrollCount, ScrollIntent.isSmall(goal))
                             : t("done");
                 }
                 history.append(step).append(":").append(type)
@@ -6632,11 +6594,36 @@ public class MainActivity extends Activity {
             case "type": return svc.typeText(a.optString("text", ""));
             case "set_text": return svc.setText(a.optString("text", ""));
             case "clear_text": return svc.clearText();
-            case "scroll_down": return svc.scrollIndex(a.optInt("index", -1), true);
-            case "scroll_up": return svc.scrollIndex(a.optInt("index", -1), false);
-            case "swipe": return svc.swipeDirection(a.optString("direction", "up"));
-            case "swipe_xy":
-                return svc.swipeCoords(a.optInt("x1"), a.optInt("y1"), a.optInt("x2"), a.optInt("y2"), 350);
+            case "scroll_down":
+                return svc.scrollIndex(a.optInt("index", -1), true,
+                        ScrollIntent.fraction(currentGoal));
+            case "scroll_up":
+                return svc.scrollIndex(a.optInt("index", -1), false,
+                        ScrollIntent.fraction(currentGoal));
+            case "swipe":
+                return svc.swipeDirection(a.optString("direction", "up"),
+                        ScrollIntent.fraction(currentGoal));
+            case "swipe_xy": {
+                int dx = Math.abs(a.optInt("x2") - a.optInt("x1"));
+                int dy = Math.abs(a.optInt("y2") - a.optInt("y1"));
+                // 9.0: 조금만/살짝 지시면 에이전트 좌표 스와이프로
+                // 크게 움직이지 않게 로컬 작은 스크롤로 바꾼다.
+                if (ScrollIntent.isSmall(currentGoal) && dy > dx) {
+                    boolean forward = a.optInt("y2") < a.optInt("y1");
+                    if ((forward && ScrollIntent.direction(currentGoal) < 0)
+                            || (!forward
+                                && ScrollIntent.direction(currentGoal) > 0)) {
+                        DiagLog.log("scroll",
+                                "작은 스크롤 방향 불일치 차단 goal="
+                                        + currentGoal);
+                        return false;
+                    }
+                    return svc.scrollOnce(forward,
+                            ScrollIntent.SMALL_FRACTION);
+                }
+                return svc.swipeCoords(a.optInt("x1"), a.optInt("y1"),
+                        a.optInt("x2"), a.optInt("y2"), 350);
+            }
             case "back": return svc.pressBack();
             case "home": return svc.pressHome();
             case "recents": return svc.pressRecents();

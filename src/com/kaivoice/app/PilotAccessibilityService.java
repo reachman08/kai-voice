@@ -407,33 +407,55 @@ public class PilotAccessibilityService extends AccessibilityService {
      * 8.7: 빠른 드래그(350ms). 거리(45%)는 그대로라 횟수 정확성 유지.
      */
     public boolean scrollOnce(boolean forward) {
+        return scrollOnce(forward, ScrollIntent.NORMAL_FRACTION);
+    }
+
+    /**
+     * 9.0: 이동 비율을 지정해 한 번 스크롤한다.
+     * 일반은 화면 높이 45%, "조금만/살짝"은 15%다.
+     */
+    public boolean scrollOnce(boolean forward, float fraction) {
+        float f = Math.max(0.05f, Math.min(0.60f, fraction));
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int cx = dm.widthPixels / 2;
-        int dist = (int) (dm.heightPixels * 0.45);
+        int dist = (int) (dm.heightPixels * f);
         int cy = dm.heightPixels / 2;
         int y1 = forward ? cy + dist / 2 : cy - dist / 2;
         int y2 = forward ? cy - dist / 2 : cy + dist / 2;
-        DiagLog.log("scroll", "scrollOnce forward=" + forward + " dist=" + dist
+        DiagLog.log("scroll", "scrollOnce forward=" + forward
+                + " fraction=" + f + " dist=" + dist
                 + " (" + y1 + "->" + y2 + ")");
         return swipeCoords(cx, y1, cx, y2, 350);
     }
 
     /** 특정 요소(스크롤 영역) 안에서 한 번만 스크롤 (6.1) */
     public synchronized boolean scrollIndex(int idx, boolean forward) {
+        return scrollIndex(idx, forward, ScrollIntent.NORMAL_FRACTION);
+    }
+
+    /** 9.0: 영역 안에서도 일반 45% / 조금만 15% 비율을 지킨다. */
+    public synchronized boolean scrollIndex(int idx, boolean forward,
+                                            float fraction) {
+        float f = Math.max(0.05f, Math.min(0.60f, fraction));
         AccessibilityNodeInfo node = nodeAt(idx);
-        if (node == null) return scrollOnce(forward);
+        if (node == null) return scrollOnce(forward, f);
         Rect b = new Rect(); node.getBoundsInScreen(b);
-        if (b.width() <= 0 || b.height() <= 0) return scrollOnce(forward);
+        if (b.width() <= 0 || b.height() <= 0) return scrollOnce(forward, f);
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        // 화면 높이 45%와 영역 높이 60% 중 작은 쪽만큼만 이동
-        int dist = Math.min((int) (dm.heightPixels * 0.45), (int) (b.height() * 0.60));
+        // 일반은 화면 높이 45%와 영역 높이 60% 중 작은 쪽,
+        // 조금만은 화면 높이 15%와 영역 높이 30% 중 작은 쪽만큼 이동
+        float areaFraction = f <= ScrollIntent.SMALL_FRACTION + 0.001f
+                ? 0.30f : 0.60f;
+        int dist = Math.min((int) (dm.heightPixels * f),
+                (int) (b.height() * areaFraction));
         int cy = b.centerY();
         int y1 = forward ? cy + dist / 2 : cy - dist / 2;
         int y2 = forward ? cy - dist / 2 : cy + dist / 2;
         y1 = Math.max(b.top + 10, Math.min(b.bottom - 10, y1));
         y2 = Math.max(b.top + 10, Math.min(b.bottom - 10, y2));
         DiagLog.log("scroll", "scrollIndex idx=" + idx + " forward=" + forward
-                + " dist=" + dist + " (" + y1 + "->" + y2 + ")");
+                + " fraction=" + f + " dist=" + dist
+                + " (" + y1 + "->" + y2 + ")");
         return swipeCoords(b.centerX(), y1, b.centerX(), y2, 350);
     }
 
@@ -479,14 +501,23 @@ public class PilotAccessibilityService extends AccessibilityService {
         return scrollOnce(down);
     }
 
+    /** 9.0: 조금만/살짝 지시면 세로 스와이프도 15%만 이동한다. */
+    public boolean swipe(boolean down, float fraction) {
+        return scrollOnce(down, fraction);
+    }
+
     /** 방향 스와이프: up/down/left/right (화면 비율 0~1 시작점 옵션) */
     public boolean swipeDirection(String dir) {
+        return swipeDirection(dir, ScrollIntent.NORMAL_FRACTION);
+    }
+
+    public boolean swipeDirection(String dir, float fraction) {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int w = dm.widthPixels, h = dm.heightPixels;
         if ("left".equals(dir))  return swipeCoords((int)(w*0.85), h/2, (int)(w*0.15), h/2, 300);
         if ("right".equals(dir)) return swipeCoords((int)(w*0.15), h/2, (int)(w*0.85), h/2, 300);
-        if ("up".equals(dir))    return swipe(true);
-        return swipe(false);
+        if ("up".equals(dir))    return swipe(true, fraction);
+        return swipe(false, fraction);
     }
 
     public boolean swipeCoords(int x1, int y1, int x2, int y2, long ms) {
