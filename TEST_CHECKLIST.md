@@ -366,3 +366,16 @@ plainly what is unverified — do not send silently.
       playing past 2s without pausing; diagnostic log shows no
       speechOnset pause from video sound. (Not tested on a real
       device by the builder.)
+
+## 10.0 additions (NoahVoice 방식, 2026-12-24)
+- [x] Groq 키 있으면 Whisper 우선 전사, 실패/빈 결과 시 Gemini 폴백.
+      단순 명령 로컬 즉답 유지, API 호출 횟수 줄이지 않음.
+- [x] 소음 게이트: NS/AEC 기존 연결 유지, 적응형 임계값
+      미디어 중 2.2배/아닐 때 1.65배, 평평한 소음·짧은 클릭 차단
+      (주인 음높이 증거 있으면 통과), 미디어 중 발화 3.5초 제한.
+- [x] 앱별 프로필: 숏폼 가운데 탭, YouTube·음악 OS 미디어 키,
+      잠금/화면 꺼짐 OS 미디어 키만 (중앙 탭 금지).
+- [x] Unit tests: NoiseGate/AppProfile 17 checks pass.
+- [ ] Real-device check needed: Whisper 우선 인식 속도/정확도,
+      영상 재생 중 명령, 잠금 화면 재생/일시정지.
+      (Not tested on a real device by the builder.)

@@ -76,6 +76,8 @@ public class GeminiRecorder {
         public String evidenceReason = "none";
         public int wavBytes = 0;              // 7.6: 전사로 보내는 WAV 크기
         public boolean wavOk = false;         // 7.6: WAV 헤더/길이 무결성
+        public int ambientGate = NoiseGate.PASS; // 10.0 소음 게이트
+        public String ambientReason = "pass";
     }
 
     /**
@@ -257,6 +259,7 @@ public class GeminiRecorder {
             boolean anySample = false;
             int otherSoundCandidates = 0;
             boolean pendingOwnerPause = false; // 증거 확인 뒤 미디어를 멈출 후보
+            java.util.ArrayList<Double> speechRmsFrames = new java.util.ArrayList<>();
             int framesSinceOwnerCheck = 0;
 
             short[] frame = new short[frameSamples];
@@ -287,9 +290,9 @@ public class GeminiRecorder {
                 // 이미 나오던 대사가 갑자기 커진 근접 음성으로 보이지 않는다.
                 // 단순히 큰 소리만으로는 시작하지 않고 기준선 대비 급증이
                 // 반드시 있어야 한다.
-                double onsetRatio = mediaPlayingAtStart
-                        ? (ownVoiceOnly ? 2.05 : 2.35)
-                        : (ownVoiceOnly ? 1.55 : 1.8);
+                // 10.0 Noah 방식: 미디어 중 2.2배, 아닐 때 1.65배
+                double onsetRatio = NoiseGate.onsetMultiplier(mediaPlayingAtStart)
+                        * (ownVoiceOnly ? 1.0 : 1.07);
                 double threshold = Math.max(mediaPlayingAtStart ? 0.012 : 0.007,
                         baseline * onsetRatio);
                 boolean loud = rms > threshold
@@ -389,6 +392,7 @@ public class GeminiRecorder {
                 // 기준은 시작 기준보다 낮게 잡아 사용자 목소리가 이어지는
                 // 동안 끊기지 않게 한다 (6.2).
                 writePcm(pcm, frame, n);
+                speechRmsFrames.add(rms);
                 recordedMs += frameMs;
                 if (pendingOwnerPause && ++framesSinceOwnerCheck >= 10) {
                     framesSinceOwnerCheck = 0;
@@ -428,7 +432,7 @@ public class GeminiRecorder {
                     result.error = OK;
                     break;
                 }
-                if (recordedMs >= maxRecordMs) {
+                if (recordedMs >= NoiseGate.maxSpeechMs(mediaPlayingAtStart, maxRecordMs)) {
                     result.error = speechFrames * frameMs
                             >= 240 ? OK : NO_SPEECH;
                     break;
@@ -476,6 +480,9 @@ public class GeminiRecorder {
                     result.matchedPitchFrames = vp.matchedFrames;
                     result.validPitchFrames = vp.validFrames;
                 } catch (Exception ignored) { }
+                result.ambientGate = NoiseGate.evaluate(speechRmsFrames,
+                        Math.max(0.006, onsetBaseline * 0.55));
+                result.ambientReason = NoiseGate.name(result.ambientGate);
                 evaluateOwnerEvidence(result, targetPitch, mediaPlayingAtStart);
             }
             DiagLog.log("rec", "녹음 종료 error=" + result.error
@@ -497,6 +504,7 @@ public class GeminiRecorder {
                     + " onsetRatio=" + String.format(java.util.Locale.US, "%.2f", result.onsetRatio)
                     + " peakRatio=" + String.format(java.util.Locale.US, "%.2f", result.peakRatio)
                     + " evidenceReason=" + result.evidenceReason
+                    + " ambientGate=" + result.ambientReason
                     + " matchedPitchFrames=" + result.matchedPitchFrames
                     + " wavBytes=" + result.wavBytes
                     + " wavOk=" + result.wavOk

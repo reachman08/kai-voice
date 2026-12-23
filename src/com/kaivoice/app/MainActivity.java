@@ -2110,6 +2110,20 @@ public class MainActivity extends Activity {
      * 확인한다. 실패해도 같은 재생 구간에서 자동 반복하지 않는다.
      * 명시 지시는 그때 상태를 다시 확인하고 한 번 시도할 수 있다.
      */
+    /** 10.0: 잠금 화면/화면 꺼짐이면 OS 미디어 키만 쓴다. */
+    private boolean lockedOrScreenOff() {
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager)
+                    getSystemService(KEYGUARD_SERVICE);
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    getSystemService(POWER_SERVICE);
+            return (km != null && km.isKeyguardLocked())
+                    || (pm != null && !pm.isInteractive());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void requestPauseOnce(String reason, boolean explicit,
                                   PauseCallback cb) {
         requestPauseOnce(reason, explicit, cb, 0);
@@ -2176,9 +2190,18 @@ public class MainActivity extends Activity {
                 // 여기 오므로 토글이 일시정지 방향이다.
                 int appCls = currentAppClass();
                 String pkg = currentPackageName();
-                boolean shortVideoTap = svc != null
-                        && appCls == AppClassifier.SHORT_VIDEO
+                boolean locked = lockedOrScreenOff();
+                int profile = AppProfile.of(pkg,
+                        PauseSurface.tapToPause(kind));
+                boolean shortVideoTap = svc != null && !locked
+                        && AppProfile.pauseAction(profile, locked)
+                                == AppProfile.ACTION_CENTER_TAP
                         && !youtubeForeground();
+                if (locked) {
+                    DiagLog.log("media",
+                            "잠금/화면꺼짐: OS 미디어 키만 사용 profile="
+                                    + AppProfile.label(profile));
+                }
                 if (shortVideoTap) {
                     android.util.DisplayMetrics dm =
                             getResources().getDisplayMetrics();
@@ -2190,7 +2213,8 @@ public class MainActivity extends Activity {
                 DiagLog.log("media", "일시정지 앱 분류="
                         + AppClassifier.label(appCls) + " pkg=" + pkg
                         + " shortVideoTap=" + shortVideoTap);
-                if ((PauseSurface.tapToPause(kind) || shortVideoTap)
+                if (!locked
+                        && (PauseSurface.tapToPause(kind) || shortVideoTap)
                         && svc != null) {
                     boolean ok = svc.tap(tapX, tapY);
                     DiagLog.log("media", "일시정지 중앙 탭 1회 reason="
@@ -2212,7 +2236,7 @@ public class MainActivity extends Activity {
                 }
                 // 8.8: 영상 앱에서 미디어 키가 안 먹으면 중앙 탭 한 번.
                 // 넷플릭스 같은 스트리밍은 탭이 컨트롤만 띄우므로 제외.
-                if (!paused && explicit && svc != null
+                if (!paused && explicit && svc != null && !locked
                         && AppClassifier.isVideo(appCls)
                         && !AppClassifier.isStreaming(pkg)
                         && !PauseSurface.tapToPause(kind)
@@ -3486,6 +3510,17 @@ public class MainActivity extends Activity {
             r.ownerEvidence = false;
             r.evidenceReason = "mediaStartedWeak";
         }
+        // 10.0 Noah 소음 게이트: 평평한 소음/짧은 클릭은 전사도
+        // 실행도 하지 않는다. 주인 음높이 증거가 있으면 통과.
+        if (r.ambientGate != NoiseGate.PASS && !r.pitchEvidence
+                && !confirming) {
+            finishListenMedia("ambientGate");
+            setEq(EqualizerView.IDLE);
+            DiagLog.log("voice", "소음 게이트 차단 reason="
+                    + r.ambientReason);
+            restartListening(200);
+            return;
+        }
         // 6.8 일시정지 최우선 확인: 증거가 약해도 미디어 재생 중 낮은
         // 문턱(pauseProbeEvidence)을 넘으면 전사해서 "일시정지" 계열인
         // 경우에만 실행한다. 다른 명령은 아래에서 실행하지 않는다.
@@ -3538,7 +3573,37 @@ public class MainActivity extends Activity {
             // 한 모델이 429/503이면 다른 모델로 먼저 전환되고,
             // 모든 모델이 막혔을 때만 여기로 온다. Groq 키가 있으면
             // 재시도 대신 Groq Whisper 폴백으로 바로 넘어간다.
-            for (int attempt = 0; attempt < 3; attempt++) {
+            // 10.0 Noah 방식: Groq 키가 있으면 Whisper로 먼저
+            // 받아쓴다. 실패/빈 결과면 아래 Gemini 경로로 폴백한다.
+            // 호출 횟수는 줄이지 않는다.
+            if (groqFallbackAvailable()) {
+                try {
+                    String iso0 = Lang.isExplicit(langTag())
+                            ? Lang.effectiveTag(langTag()).split("-")[0]
+                            : null;
+                    String hint0 = null;
+                    if (!pauseProbe && "ko".equals(iso0)) {
+                        hint0 = confirming
+                                ? "예, 아니오, 네, 아니요"
+                                : "유튜브 열어줘, 아래로 내려줘, 위로 올려, "
+                                    + "아래로 두번 내려, 조금만 내려, "
+                                    + "일시정지, 재생해줘, 홈 화면으로 가, "
+                                    + "유튜브 닫아줘, 뒤로 가기, 스킵 버튼 눌러줘";
+                    }
+                    String w = GroqClient.transcribe(groqApiKey(), wav,
+                            iso0, hint0);
+                    if (w != null && !w.trim().isEmpty()) {
+                        text = w;
+                        DiagLog.log("groq", "Whisper 우선 전사 성공");
+                    } else {
+                        DiagLog.log("groq", "Whisper 빈 결과, Gemini 폴백");
+                    }
+                } catch (Exception we) {
+                    DiagLog.log("groq", "Whisper 우선 실패, Gemini 폴백: "
+                            + we.getMessage());
+                }
+            }
+            for (int attempt = 0; text == null && attempt < 3; attempt++) {
             try {
                 text = GeminiClient.transcribe(apiKey, wav,
                         Lang.englishNameFor(langTag()),
